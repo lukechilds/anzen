@@ -411,6 +411,36 @@ exist only on regtest, and the node-control endpoint independently refuses a
 non-regtest node. Browser keys stay in the device's browser-local WASM/storage workers.
 Browser mainnet mode remains experimental and is not a production wallet.
 
+## The design page
+
+`/design.html` in the same web build (`http://localhost:8083/design.html` from `npm run
+preview:web`) is a storyboard of the app, drawn by the app. Every phone on it is `AnzenApp`
+itself, so there is no second drawing of a screen to keep in step: change a component and every
+phone that uses it changes.
+
+- **A made-up wallet** stands behind each phone in place of Rust (`src/design/fixtures.ts`): a
+  transport that answers the app's commands from a small world kept in memory, in the shapes Rust
+  answers in, with a signer that answers a tap. No key is derived, nothing is signed and no
+  network is reached. Its addresses are not valid, so nothing can be sent to them by mistake.
+- **A story** is a wallet and the presses that reach a screen from the moment the app opens
+  (`src/design/stories.ts`): the page presses the app's own controls by their labels, as a test
+  does. A story says where to go, never what the screen looks like. To add a screen, add a story.
+- **Each phone works**, from where its story left it. A story is played out of sight, with the
+  made-up wallet answering at once, and its phone is shown when it is on its screen. The phones
+  start one after another down the page as it opens (one that is scrolled to first starts then)
+  and stay as they are from then on; a landscape that is off the screen stops painting. The
+  page's phones are not told when the window loses focus, which on a device would put the vault
+  away. Reload to start every story again.
+- **The phone at the head of the page** is shown from the start, with buttons beside it that
+  take it between the wallet, the locked vault and the open vault by its own controls, go round
+  all three until stopped, and slow the landscape down. Its vault locks every time it is left, so there
+  is always an unlocking to watch.
+
+It shows what the browser emulator shows. On a device the glass, the switch, the note and the
+landscape are the system's (see **Native interface**), so they look like the phone's own.
+Ideas that are not built yet belong in a throwaway mock-up; once one is chosen it is built in
+the app and appears here.
+
 ## Native builds
 
 Native builds link `mobile/rust` directly; they do not call the playground HTTP server.

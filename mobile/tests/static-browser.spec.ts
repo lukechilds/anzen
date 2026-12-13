@@ -269,6 +269,75 @@ test('left untouched, the app asks for its owner again and covers the wallet whi
   await expect(wallet.getByTestId('wallet-address')).toBeVisible();
 });
 
+test('the design page draws every story with the app itself, taken to its screen by its own controls', async ({ page, context, baseURL }) => {
+  const external = noBackend(context), errors: string[] = [];
+  page.on('pageerror', error => errors.push(String(error)));
+  // Tall enough that every phone is near the window, so every story is drawn and played.
+  await page.setViewportSize({ width: 1500, height: 15_000 });
+  await page.goto(`${origin(baseURL)}/design.html`);
+  await expect(page.getByRole('heading', { name: 'The Anzen design', exact: true })).toBeVisible();
+  const phone = (title: string) => page.getByTestId('design-figure').filter({ has: page.locator(`[data-testid="design-title"]:text-is("${title}")`) }).getByTestId('design-phone');
+  const phones = page.getByTestId('design-phone');
+  expect(await phones.count()).toBeGreaterThanOrEqual(30);
+  // The phone at the head of the page is a wallet; stories end where their presses lead.
+  await expect(phones.first().getByTestId('bitcoin-balance')).toHaveText(/^₿0\.0724/);
+  await expect(phone('Onboarding').getByRole('button', { name: 'Create my wallet', exact: true })).toBeVisible();
+  await expect(phone('Vault, locked').getByRole('button', { name: 'Unlock vault', exact: true })).toBeVisible();
+  await expect(phone('Vault, open').getByRole('button', { name: 'Take out', exact: true })).toBeVisible();
+  await expect(phone('4. Sent').getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible();
+  await expect(phone('2. How much').getByTestId('send-amount')).toHaveText('₿0.0025');
+  await expect(phone('1. Your address').getByTestId('wallet-address')).toHaveText(/^tb1p[a-z0-9]{58}$/);
+  await expect(phone('4. The vault is ready').getByText('Your vault is ready', { exact: true })).toBeVisible();
+  await expect(phone('3. One approval').getByText('Your signer will show', { exact: true })).toBeVisible();
+  await expect(phone('2. The year in plain words').getByText(/^Until .*\d{4}$/)).toBeVisible();
+  await expect(phone('3. Ready').getByText('Your wallet is ready', { exact: true })).toBeVisible();
+  await expect(phone('4. Set for a year').getByText(/^₿0\.0875 a month$/)).toBeVisible();
+  // And is there to be seen: back from the signer, the vault has faded in again.
+  const seen = (title: string) => phone(title).getByTestId('bitcoin-balance').evaluate(node => {
+    for (let element: Element | null = node; element; element = element.parentElement) if (getComputedStyle(element).opacity !== '1') return false;
+    return true;
+  });
+  await expect.poll(() => seen('4. Set for a year')).toBe(true);
+  await expect.poll(() => seen('Vault, open')).toBe(true);
+  await expect(phone('Settings, vault locked').getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  await expect(phone('Settings, vault locked').getByRole('button', { name: 'Back to vault', exact: true })).toBeVisible();
+  await expect(phone('Locked').getByRole('button', { name: 'Unlock', exact: true })).toBeVisible();
+  // The buttons beside the phone at the head of the page take it between its views by its own
+  // controls, and show which one it is on. Its vault locks every time it is left.
+  const show = (name: string) => page.getByRole('group', { name: 'Show a view' }).getByRole('button', { name, exact: true });
+  await expect(show('Wallet')).toHaveAttribute('aria-pressed', 'true');
+  await show('Vault, open').click();
+  await expect(phones.first().getByRole('button', { name: 'Take out', exact: true })).toBeVisible();
+  await expect(show('Vault, open')).toHaveAttribute('aria-pressed', 'true');
+  await show('Vault, locked').click();
+  await expect(phones.first().getByRole('button', { name: 'Unlock vault', exact: true })).toBeVisible();
+  await expect(show('Vault, locked')).toHaveAttribute('aria-pressed', 'true');
+  // Playing through goes round the views until it is stopped, or until a view is asked for.
+  await page.getByRole('button', { name: 'Play through', exact: true }).click();
+  const stop = page.getByRole('button', { name: 'Stop', exact: true });
+  await expect(stop).toBeVisible();
+  await expect(show('Vault, open')).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+  await expect(show('Wallet')).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+  await expect(show('Vault, locked')).toHaveAttribute('aria-pressed', 'true', { timeout: 10_000 });
+  await stop.click();
+  await expect(page.getByRole('button', { name: 'Play through', exact: true })).toBeVisible();
+  await page.getByRole('button', { name: 'Play through', exact: true }).click();
+  await show('Wallet').click();
+  await expect(page.getByRole('button', { name: 'Play through', exact: true })).toBeVisible();
+  await expect(show('Wallet')).toHaveAttribute('aria-pressed', 'true');
+  // Settings is one of its views too, opened and closed by the app's own buttons.
+  await show('Settings').click();
+  await expect(phones.first().getByRole('heading', { name: 'Settings', exact: true })).toBeVisible();
+  await expect(show('Settings')).toHaveAttribute('aria-pressed', 'true');
+  await show('Wallet').click();
+  await expect(show('Wallet')).toHaveAttribute('aria-pressed', 'true');
+  // A phone on the page is the app: it can be used from where its story left it.
+  await phone('Vault, locked').getByRole('button', { name: 'Unlock vault', exact: true }).click();
+  await expect(phone('Vault, locked').getByText('₿0.0500 a month', { exact: true })).toBeVisible();
+  expect(errors).toEqual([]);
+  expect(external).toEqual([]);
+});
+
 test('Mutinynet rejects an indexer with the shared signet genesis but a different chain', async ({ page, context, baseURL }) => {
   const backend = noBackend(context), queries = await indexer(context, 'signet', true);
   await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click(); const wallet = page.getByTestId('device-wallet');

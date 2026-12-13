@@ -13,7 +13,7 @@
     "build:rust:android": "node scripts/build-rust.mjs android",
     "check:native-config": "node scripts/check-native-config.mjs",
     "typecheck": "tsc --noEmit",
-    "export:web": "npm run build:wasm && expo export --platform web",
+    "export:web": "npm run build:wasm && expo export --platform web && node scripts/design-page.mjs",
     "preview:web": "node scripts/preview-web.mjs",
     "test:static": "npm run export:web && playwright test --config playwright.static.config.ts",
     "test:unit": "playwright test --config playwright.unit.config.ts",

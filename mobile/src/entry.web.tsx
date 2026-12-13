@@ -3,6 +3,7 @@ import { Pressable, ScrollView, StyleSheet, View, useWindowDimensions } from 're
 import { Text, TextInput } from './ui/Text';
 import AnzenApp, { Button } from './AnzenApp';
 import { PhoneBody } from './ui/PhoneBody';
+import Design from './design/Design';
 import { DeviceTransport, JsonObject, ProtocolMessage, Role, Tap, TapAnswer } from './transport';
 import { colors, formatBtc, styles as s } from './theme';
 import { closeBrowserDevice, createBrowserDevice, listBrowserDevices, openBrowserDevice, BrowserDevice, Settings } from './browserRuntime';
@@ -103,7 +104,7 @@ function Chip({ title, text, onPress, disabled, big = false }: { title: string; 
   </Pressable>;
 }
 
-export default function Playground() {
+function Emulator() {
   const admin = hostCapability || '';
   const [network, setNetwork] = useState<Network | null>(initialNetwork);
   const [confirmMainnet, setConfirmMainnet] = useState(false);
@@ -329,4 +330,10 @@ function Section({ title, children }: { title: string; children: React.ReactNode
     <Text style={[s.eyebrow, { textAlign: 'left', marginBottom: 10 }]}>{title}</Text>
     {children}
   </View>;
+}
+
+// Two pages share this build: the emulator, and at `/design.html` the design page, a storyboard
+// of the app drawn by the app (design/Design.tsx).
+export default function Playground() {
+  return /\/design(\.html)?\/?$/.test(window.location.pathname) ? <Design/> : <Emulator/>;
 }
