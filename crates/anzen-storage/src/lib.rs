@@ -7,6 +7,7 @@
 #[cfg(target_arch = "wasm32")]
 pub mod browser;
 pub mod fs;
+pub mod key_backup;
 mod protected;
 mod temporary;
 

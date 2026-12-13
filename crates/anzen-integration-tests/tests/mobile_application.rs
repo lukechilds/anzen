@@ -1489,6 +1489,198 @@ fn recovery_phrases_import_only_before_vault_setup_and_keep_the_replaced_keys() 
 }
 
 #[test]
+fn a_lost_phones_wallet_is_restored_from_the_keys_its_platform_saved() {
+    use anzen_wallet::{
+        api::key_backup::{KeyBackupStore, MemoryKeyBackups, with_key_backups},
+        application::KeyBackupState,
+    };
+    use std::rc::Rc;
+
+    // The store stands for one person's iCloud Keychain: every phone of theirs reaches it.
+    let store = Rc::new(MemoryKeyBackups::default());
+    let run = |phone: &WalletApplication, request: WalletRequest| {
+        with_key_backups(store.clone(), || phone.execute(request, None)).unwrap()
+    };
+    let old_dir = tempfile::tempdir().unwrap();
+    let old = WalletApplication::new(old_dir.path().into(), false);
+
+    // With no store the keys are on the phone only, and the app is told so.
+    assert_eq!(old.ensure_key_backup(), KeyBackupState::Unavailable);
+    assert!(old.key_backups(Network::Regtest).unwrap().is_empty());
+
+    // Creating a wallet saves its keys, once.
+    let created = run(
+        &old,
+        WalletRequest::Initialize {
+            network: Network::Regtest,
+        },
+    );
+    let words = old.recovery_phrase().unwrap();
+    let saved = store.list().unwrap();
+    assert_eq!(saved.len(), 1);
+    assert_eq!(
+        run(&old, WalletRequest::Session)["key_backup"]["state"],
+        "saved"
+    );
+    assert_eq!(store.list().unwrap(), saved);
+    // Nothing the wallet does can change a saved key: saving under its name again keeps it.
+    let record = store.read(&saved[0].name).unwrap().unwrap();
+    store.add(&saved[0].name, "another key").unwrap();
+    assert_eq!(store.read(&saved[0].name).unwrap().unwrap(), record);
+
+    // It pairs into a vault with its signer.
+    let signer_dir = tempfile::tempdir().unwrap();
+    let signer = SignerApplication::new(signer_dir.path().into(), false);
+    let signer_identity = signer.initialize(Network::Regtest).unwrap();
+    let config = old.pair_signer(&signer_identity).unwrap();
+
+    // A new phone finds the wallet, by what is public about it and for its network only.
+    let new_dir = tempfile::tempdir().unwrap();
+    let new = WalletApplication::new(new_dir.path().into(), true);
+    let found = run(
+        &new,
+        WalletRequest::KeyBackups {
+            network: Network::Regtest,
+        },
+    );
+    assert_eq!(found["wallets"].as_array().unwrap().len(), 1);
+    assert_eq!(found["wallets"][0]["vault_pubkey"], created["vault_pubkey"]);
+    assert_eq!(found["wallets"][0]["current"], false);
+    assert_eq!(found["can_restore"], true);
+    assert!(!found.to_string().contains(words.split(' ').next().unwrap()));
+    let elsewhere = run(
+        &new,
+        WalletRequest::KeyBackups {
+            network: Network::Signet,
+        },
+    );
+    assert!(elsewhere["wallets"].as_array().unwrap().is_empty());
+
+    // Restoring replaces the fresh wallet a new phone may already have made, which is set aside.
+    let fresh = run(
+        &new,
+        WalletRequest::Initialize {
+            network: Network::Regtest,
+        },
+    );
+    assert_ne!(fresh["vault_pubkey"], created["vault_pubkey"]);
+    assert_eq!(store.list().unwrap().len(), 2);
+    let name = found["wallets"][0]["name"].as_str().unwrap().to_owned();
+    let restored = run(
+        &new,
+        WalletRequest::RestoreKeyBackup {
+            network: Network::Regtest,
+            name: name.clone(),
+        },
+    );
+    assert_eq!(restored["vault_pubkey"], created["vault_pubkey"]);
+    assert_eq!(new.recovery_phrase().unwrap(), words);
+    assert!(new_dir.path().join("replaced/phone-1/device.json").exists());
+    // Restoring it again changes nothing.
+    run(
+        &new,
+        WalletRequest::RestoreKeyBackup {
+            network: Network::Regtest,
+            name: name.clone(),
+        },
+    );
+    assert!(!new_dir.path().join("replaced/phone-2").exists());
+    let listed = run(
+        &new,
+        WalletRequest::KeyBackups {
+            network: Network::Regtest,
+        },
+    );
+    let current: Vec<bool> = listed["wallets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|wallet| wallet["current"].as_bool().unwrap())
+        .collect();
+    assert_eq!(current.iter().filter(|current| **current).count(), 1);
+
+    // The same keys with the same signer are the same vault.
+    assert_eq!(
+        new.pair_signer(&signer_identity).unwrap().vault_address,
+        config.vault_address
+    );
+
+    // Once it is part of a vault its keys are not replaced.
+    let paired = run(
+        &new,
+        WalletRequest::KeyBackups {
+            network: Network::Regtest,
+        },
+    );
+    assert_eq!(paired["can_restore"], false);
+    let other = fresh_name(&listed, &name);
+    let refused = with_key_backups(store.clone(), || {
+        new.execute(
+            WalletRequest::RestoreKeyBackup {
+                network: Network::Regtest,
+                name: other,
+            },
+            None,
+        )
+    })
+    .unwrap_err();
+    assert!(format!("{refused:#}").contains("before vault setup"));
+    assert_eq!(new.recovery_phrase().unwrap(), words);
+
+    // A saved key that goes missing is saved again the next time the app opens.
+    store.lose(&name);
+    assert_eq!(store.list().unwrap().len(), 1);
+    assert_eq!(
+        run(&new, WalletRequest::Session)["key_backup"]["state"],
+        "saved"
+    );
+    assert_eq!(store.read(&name).unwrap().unwrap(), record);
+
+    // A record that is not what its name says is never offered or restored.
+    let forged = "ab".repeat(32);
+    store.add(&forged, &record).unwrap();
+    let listed = run(
+        &new,
+        WalletRequest::KeyBackups {
+            network: Network::Regtest,
+        },
+    );
+    assert!(
+        listed["wallets"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .all(|wallet| wallet["name"] != forged.as_str())
+    );
+    let third_dir = tempfile::tempdir().unwrap();
+    let third = WalletApplication::new(third_dir.path().into(), false);
+    assert!(
+        with_key_backups(store.clone(), || {
+            third.execute(
+                WalletRequest::RestoreKeyBackup {
+                    network: Network::Regtest,
+                    name: forged,
+                },
+                None,
+            )
+        })
+        .is_err()
+    );
+}
+
+/// The saved wallet in `listed` that is not `name`.
+fn fresh_name(listed: &serde_json::Value, name: &str) -> String {
+    listed["wallets"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|wallet| wallet["name"].as_str().unwrap())
+        .find(|other| *other != name)
+        .unwrap()
+        .to_owned()
+}
+
+#[test]
 fn a_phone_forgets_its_vault_keeps_its_keys_and_sets_one_up_again() {
     let phone_dir = tempfile::tempdir().unwrap();
     let phone = WalletApplication::new(phone_dir.path().into(), false);

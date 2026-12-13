@@ -7,7 +7,7 @@ use anyhow::{Context, Result, bail};
 #[cfg(target_arch = "wasm32")]
 pub use anzen_storage::browser;
 pub use anzen_storage::{
-    fs, read_json, tempdir, with_protected_storage, write_json, write_private,
+    fs, key_backup, read_json, tempdir, with_protected_storage, write_json, write_private,
 };
 use bitcoin::{Network, key::Secp256k1, secp256k1::XOnlyPublicKey};
 use fs::StoragePath;

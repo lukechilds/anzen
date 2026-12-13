@@ -6,6 +6,7 @@
 use super::{HotWallet, HotWalletBackend, api::*};
 use anzen_common::storage::fs::StoragePath;
 mod backup;
+mod key_backup;
 mod offline_action;
 mod recovered_wallet;
 mod restore;
@@ -20,6 +21,7 @@ use bitcoin::{
     Address, Psbt, Txid,
     hashes::{Hash, sha256},
 };
+pub use key_backup::{KeyBackupState, SavedWallet};
 pub use offline_action::RecoverySnapshot;
 pub use restore::RestoredPhoneSummary;
 pub use rotation::DeviceRotationResult;
@@ -49,6 +51,20 @@ pub enum WalletRequest {
     },
     /// The words that restore this phone's keys.
     RecoveryPhrase,
+    /// The wallets the platform has saved for a network (on an iPhone, in iCloud Keychain).
+    KeyBackups {
+        network: Network,
+    },
+    /// Make one of them this phone's wallet. Only before vault setup.
+    RestoreKeyBackup {
+        network: Network,
+        name: String,
+    },
+    /// Recover a vault's lost phone key from the saved keys, to rotate the vault away from it.
+    RecoverVaultKey {
+        #[serde(default)]
+        replace_this_wallet: bool,
+    },
     /// Forget this phone's vault and keep its keys. Test networks only.
     ForgetVault,
     Identity,
@@ -180,6 +196,9 @@ impl WalletRequest {
                 | Self::Initialize { .. }
                 | Self::ImportRecoveryPhrase { .. }
                 | Self::RecoveryPhrase
+                | Self::KeyBackups { .. }
+                | Self::RestoreKeyBackup { .. }
+                | Self::RecoverVaultKey { .. }
                 | Self::ForgetVault
                 | Self::Identity
                 | Self::ImportRecoveryVault { .. }
@@ -326,6 +345,16 @@ impl WalletApplication {
     ) -> Result<serde_json::Value> {
         let chain = || backend.context("this wallet operation requires a chain connection");
         let outgoing_kind = request.outgoing_kind();
+        // The commands that can leave this phone holding a key it did not hold before.
+        let new_keys = matches!(
+            request,
+            WalletRequest::Initialize { .. }
+                | WalletRequest::ImportRecoveryPhrase { .. }
+                | WalletRequest::RestoreKeyBackup { .. }
+                | WalletRequest::RecoverVaultKey { .. }
+                | WalletRequest::ProposeRotation { .. }
+                | WalletRequest::ActivateRotation { .. }
+        );
         let result = match request {
             WalletRequest::Outbox => serde_json::json!({"messages": self.outbox()?}),
             WalletRequest::ReadOutbox { id } => serde_json::to_value(self.read_outbox(&id)?)?,
@@ -338,6 +367,22 @@ impl WalletApplication {
             WalletRequest::RecoveryPhrase => {
                 serde_json::json!({ "words": self.recovery_phrase()? })
             }
+            WalletRequest::KeyBackups { network } => {
+                serde_json::json!({
+                    "wallets": self.key_backups(network)?,
+                    "can_restore": self.can_restore_key_backup(),
+                })
+            }
+            WalletRequest::RestoreKeyBackup { network, name } => {
+                self.restore_key_backup(network, &name)?;
+                serde_json::to_value(self.public_identity()?)?
+            }
+            WalletRequest::RecoverVaultKey {
+                replace_this_wallet,
+            } => serde_json::json!({
+                "restored": self.recover_vault_key(replace_this_wallet)?,
+                "identity": self.public_identity()?,
+            }),
             WalletRequest::ForgetVault => serde_json::to_value(self.forget_vault()?)?,
             WalletRequest::Identity => serde_json::to_value(self.public_identity()?)?,
             WalletRequest::ImportRecoveryVault { config } => {
@@ -399,6 +444,8 @@ impl WalletApplication {
                 "identity": if self.data_dir.join(PHONE_DEVICE_FILE).storage_exists() { Some(self.public_identity()?) } else { None },
                 "paired": storage::config_exists(&self.data_dir),
                 "backup_stored": self.data_dir.join(storage::PHONE_BACKUP_FILE).storage_exists(),
+                // Each time the app opens, a key the platform has lost track of is saved again.
+                "key_backup": self.ensure_key_backup(),
             }),
             WalletRequest::PairSigner { signer } => {
                 serde_json::to_value(self.pair_signer(&signer)?)?
@@ -472,6 +519,10 @@ impl WalletApplication {
                 serde_json::to_value(self.activate_sweep(chain()?, &approval)?)?
             }
         };
+        if new_keys {
+            // Its outcome is reported when the app next asks for its session.
+            self.ensure_key_backup();
+        }
         if let Some(kind) = outgoing_kind {
             outbox::save(
                 &self.data_dir.join("phone/outbox"),

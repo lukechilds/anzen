@@ -44,6 +44,9 @@ pub mod api {
     pub use anzen_common::device_rotation::{ApprovedDevicePhoneRotation, DevicePhoneRotation};
     pub use anzen_common::outbox::{OutboxItem, OutgoingMessage, OutgoingMessageKind};
     pub use anzen_common::recovery_bundle::RecoveryVaultBundle;
+    #[cfg(target_arch = "wasm32")]
+    pub use anzen_common::storage::browser;
+    pub use anzen_common::storage::key_backup;
     pub use anzen_common::storage::with_protected_storage;
     pub use anzen_common::{
         storage::{PublicDeviceFile, VaultConfig},
@@ -150,15 +153,47 @@ pub fn import_phone(data_dir: &Path, network: Network, words: &str) -> Result<In
         bail!("a recovery phrase can only be imported before vault setup");
     }
     let phone = DeviceKeys::import_for_network(&Secp256k1::new(), words, network)?;
+    replace_phone(data_dir, network, &phone, DEFAULT_RECOVERY_LOCKTIME)
+}
+
+/// Put back keys this phone's platform saved (see `application::key_backup`): the phrase with the
+/// vault key's index and the recovery locktime it was saved with, so the vault they belong to is
+/// the same one. The same limits as typing a phrase in: only before vault setup, and only while
+/// the wallet being replaced has no transactions.
+pub fn restore_phone(
+    data_dir: &Path,
+    network: Network,
+    words: &str,
+    vault_key_index: u32,
+    recovery_locktime: u32,
+) -> Result<InitializedDevice> {
+    validate_supported_network(network)?;
+    if anzen_common::storage::config_exists(data_dir)
+        || data_dir
+            .join(anzen_common::storage::PHONE_BACKUP_FILE)
+            .storage_exists()
+    {
+        bail!("a saved wallet can only be restored before vault setup");
+    }
+    let phone =
+        DeviceKeys::parse_for_network_at_index(&Secp256k1::new(), words, network, vault_key_index)?;
+    replace_phone(data_dir, network, &phone, recovery_locktime)
+}
+
+/// Install `phone` in place of this phone's keys, which are set aside, never deleted.
+fn replace_phone(
+    data_dir: &Path,
+    network: Network,
+    phone: &DeviceKeys,
+    recovery_locktime: u32,
+) -> Result<InitializedDevice> {
     if data_dir.join(PHONE_DEVICE_FILE).storage_exists() {
         if HotWallet::open_or_create(data_dir)?.has_history() {
-            bail!(
-                "this wallet has transactions: move its bitcoin out before importing a recovery phrase"
-            );
+            bail!("this wallet has transactions: move its bitcoin out before replacing its keys");
         }
         anzen_common::storage::set_aside(data_dir, "phone")?;
     }
-    persist_phone(data_dir, network, &phone, DEFAULT_RECOVERY_LOCKTIME, false)
+    persist_phone(data_dir, network, phone, recovery_locktime, false)
 }
 
 /// Forget this phone's vault and keep its keys, so it can set a vault up again, with the same

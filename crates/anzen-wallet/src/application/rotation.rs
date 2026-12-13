@@ -60,7 +60,7 @@ pub struct DeviceRotationResult {
     pub renewed_schedule: Option<Schedule>,
 }
 
-const PENDING_KEY_FILE: &str = "phone/rotation/pending-key.json";
+pub(super) const PENDING_KEY_FILE: &str = "phone/rotation/pending-key.json";
 
 impl WalletApplication {
     /// Rotate a working phone to a fresh key. A key generated for an unfinished rotation is
