@@ -133,6 +133,10 @@ pub enum WalletRequest {
         destination: String,
         amount_sats: u64,
     },
+    /// Whether what was typed or pasted is an address this wallet's network can pay.
+    CheckAddress {
+        destination: String,
+    },
     ReviewPayment {
         destination: String,
         amount_sats: u64,
@@ -217,6 +221,7 @@ impl WalletRequest {
                 | Self::Configuration
                 | Self::Descriptors
                 | Self::WatchTargets
+                | Self::CheckAddress { .. }
                 | Self::ReceiveAddress
                 | Self::RejectPayment { .. }
         )
@@ -382,6 +387,13 @@ impl WalletApplication {
             } => serde_json::json!({
                 "restored": self.recover_vault_key(replace_this_wallet)?,
                 "identity": self.public_identity()?,
+            }),
+            WalletRequest::CheckAddress { destination } => serde_json::json!({
+                "address": typed_address(
+                    &destination,
+                    self.public_identity()?.bitcoin_network()?,
+                )?
+                .to_string(),
             }),
             WalletRequest::ForgetVault => serde_json::to_value(self.forget_vault()?)?,
             WalletRequest::Identity => serde_json::to_value(self.public_identity()?)?,
