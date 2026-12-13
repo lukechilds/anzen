@@ -22,8 +22,7 @@ function Tick({ color }: { color: string }) {
 }
 
 // A simulated Face ID check, as iOS shows it: the glyph scans, becomes a tick, then fades.
-// `cover` hides the screen behind it, for unlocking the app itself.
-function FaceIdPrompt({ cover, onDone }: { cover: boolean; onDone: () => void }) {
+function FaceIdPrompt({ onDone }: { onDone: () => void }) {
   const shown = useRef(new Animated.Value(0)).current, scan = useRef(new Animated.Value(0)).current, success = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     const timing = (value: Animated.Value, toValue: number, duration: number, easing = Easing.inOut(Easing.quad)) =>
@@ -37,8 +36,7 @@ function FaceIdPrompt({ cover, onDone }: { cover: boolean; onDone: () => void })
     ]).start(() => onDone());
   }, []);
   const scale = scan.interpolate({ inputRange: [0, 1], outputRange: [1, 1.08] });
-  return <Animated.View accessibilityLabel="Face ID" style={[StyleSheet.absoluteFill, { zIndex: 90, alignItems: 'center', justifyContent: 'center', opacity: cover ? 1 : shown }]}>
-    {cover && <View style={[StyleSheet.absoluteFill, { backgroundColor: colors.background }]}/>}
+  return <Animated.View accessibilityLabel="Face ID" style={[StyleSheet.absoluteFill, { zIndex: 90, alignItems: 'center', justifyContent: 'center', opacity: shown }]}>
     <Animated.View style={{ width: 150, height: 150, borderRadius: 34, overflow: 'hidden', alignItems: 'center', justifyContent: 'center', opacity: shown, backgroundColor: 'rgba(40,40,46,.72)' }}>
       <BlurView tint="dark" intensity={60} style={[StyleSheet.absoluteFill, { borderRadius: 34 }]}/>
       <Animated.View style={{ position: 'absolute', top: 34, opacity: success.interpolate({ inputRange: [0, 1], outputRange: [1, 0] }), transform: [{ scale }] }}><Face color={colors.text}/></Animated.View>
@@ -51,8 +49,8 @@ function FaceIdPrompt({ cover, onDone }: { cover: boolean; onDone: () => void })
 // Face ID for the emulator: `authenticate` plays the check and resolves once it has passed;
 // render `prompt` over the screen. A device build would ask the operating system instead.
 export function useSimulatedFaceId() {
-  const [pending, setPending] = useState<{ cover: boolean; resolve: (passed: boolean) => void } | null>(null);
-  const authenticate = (cover = false) => new Promise<boolean>(resolve => setPending({ cover, resolve }));
-  const prompt = pending && <FaceIdPrompt cover={pending.cover} onDone={() => { pending.resolve(true); setPending(null); }}/>;
+  const [pending, setPending] = useState<{ resolve: (passed: boolean) => void } | null>(null);
+  const authenticate = () => new Promise<boolean>(resolve => setPending({ resolve }));
+  const prompt = pending && <FaceIdPrompt onDone={() => { pending.resolve(true); setPending(null); }}/>;
   return { authenticate, prompt };
 }

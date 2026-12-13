@@ -5,14 +5,18 @@ import Svg, { Path, Rect } from 'react-native-svg';
 import { create } from 'qrcode';
 import * as Clipboard from 'expo-clipboard';
 import { Icon } from './DarkChrome';
+import { Card, CardHeading, Glyph, h } from './Home';
 import { haptics } from './ui/haptics';
 import { colors, fonts, glass, styles as s } from './theme';
 
-const QR_SIZE = 182;
+// The code's card: light, as a printed code is, so any scanner reads it.
+const QR_CARD = 232, QR_PAD = 16, QR_INK = '#0B0A12';
 
 // QR style: rounded dot modules, solid finder squares and a cleared centre for the
 // badge. Quartile error correction keeps the code readable with the centre removed; the
 // `bitcoin:` URI for a Taproot address fits version 6, which has no alignment pattern there.
+// The dots fill 92% of their squares: at 86% a scanner reading the code at one pixel per point
+// missed about one address in forty.
 function useQr(address: string) {
   return useMemo(() => {
     const { modules } = create(`bitcoin:${address}`, { errorCorrectionLevel: 'Q' });
@@ -50,11 +54,57 @@ export function AddressLines({ address, vault, testID, size = 11.5 }: { address:
   </View>;
 }
 
-export default function AddressCard({ address, vault = false }: { address: string; vault?: boolean }) {
+// The code on its card, with the mark of where the address belongs (the wallet or the vault) in
+// its cleared centre. The card's padding is the code's quiet zone.
+export function QrCard({ address, vault = false }: { address: string; vault?: boolean }) {
+  const qr = useQr(address);
+  return <View testID="receive-qr" accessibilityLabel="Bitcoin receiving address QR code"
+    style={{ width: QR_CARD, height: QR_CARD, padding: QR_PAD, borderRadius: 30, backgroundColor: '#F6F3EE', boxShadow: '0 30px 50px -20px rgba(0,0,0,.6)' }}>
+    <Svg width={QR_CARD - QR_PAD * 2} height={QR_CARD - QR_PAD * 2} viewBox={`0 0 ${qr.n} ${qr.n}`} fill={QR_INK}>
+      {qr.dots.map(({ x, y }) => <Rect key={`${x}-${y}`} x={x + .04} y={y + .04} width={.92} height={.92} rx={.28}/>)}
+      {qr.finders.map(([x, y]) => <React.Fragment key={`${x}-${y}`}>
+        <Path fillRule="evenodd" d={`M${x} ${y}h7v7h-7z M${x + 1} ${y + 1}h5v5h-5z`}/>
+        <Rect x={x + 2} y={y + 2} width={3} height={3} rx={.4}/>
+      </React.Fragment>)}
+    </Svg>
+    <View pointerEvents="none" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center' }}>
+      <Glyph name={vault ? 'shield' : 'wallet'} size={38} color={QR_INK}/>
+    </View>
+  </View>;
+}
+
+// An address in groups of four, to read aloud or compare by eye, with the start and the end
+// brightest, since those are what people check. A vault's address begins with the word "vault"
+// after its prefix, which is picked out. The groups are separate pieces of text set apart by
+// space, not by spaces, so that what is read from the screen is the address itself.
+export function AddressGroups({ address, vault = false, testID }: { address: string; vault?: boolean; testID?: string }) {
+  const head = address.slice(0, address.lastIndexOf('1') + 2);
+  const named = vault && address.slice(head.length, head.length + 5) === 'vault';
+  const rest = address.slice(head.length + (named ? 5 : 0)).match(/.{1,4}/g) ?? [];
+  // The end is the last group, and the one before it where the last is a short one.
+  const bright = rest.length - (rest.length > 1 && rest[rest.length - 1].length < 4 ? 2 : 1);
+  const text = { color: colors.text, fontFamily: fonts.mono, fontSize: 16, lineHeight: 27, fontWeight: '600' as const, letterSpacing: .2 };
+  const dim = { color: 'rgba(255,255,255,.6)', fontWeight: '500' as const };
+  return <View testID={testID} style={{ flexDirection: 'row', flexWrap: 'wrap', columnGap: 8 }}>
+    <Text selectable style={text}>{head}{named && <Text style={{ color: '#7DF2C4' }}>vault</Text>}</Text>
+    {rest.map((group, index) => <Text key={index} selectable style={[text, index < bright && dim]}>{group}</Text>)}
+  </View>;
+}
+
+// An address in a card under a line that says whose it is, with a line beneath for what to know.
+export function AddressBox({ heading, address, vault = false, testID, children }: { heading: string; address: string; vault?: boolean; testID?: string; children?: React.ReactNode }) {
+  return <Card style={{ paddingTop: 16, paddingBottom: 18, paddingHorizontal: 18 }}>
+    <Text style={[h.heading, { paddingHorizontal: 0, paddingTop: 0, paddingBottom: 6 }]}>{heading}</Text>
+    <AddressGroups address={address} vault={vault} testID={testID}/>
+    {children}
+  </Card>;
+}
+export const hint = { color: 'rgba(255,255,255,.58)', fontSize: 13.5, lineHeight: 19, marginTop: 8 };
+
+// Copying an address: "Copied" is about a moment ago, not for as long as the screen stays open.
+export function useCopy(address: string) {
   const [copied, setCopied] = useState(false);
   const [error, setError] = useState('');
-  const qr = useQr(address);
-  // "Copied" is about a moment ago, not for as long as the sheet stays open.
   useEffect(() => {
     if (!copied) return;
     const timer = setTimeout(() => setCopied(false), 2000);
@@ -65,23 +115,19 @@ export default function AddressCard({ address, vault = false }: { address: strin
     try {
       if (!await Clipboard.setStringAsync(address)) throw new Error('Clipboard access was not granted');
       setCopied(true); haptics.success();
-    } catch { setError('Could not copy. Select the address below to copy it manually.'); }
+    } catch { setError('Could not copy. Select the address to copy it by hand.'); }
   }
+  return { copied, error, copy };
+}
+
+// An address to pay into, in a sheet: the vault's.
+export default function AddressCard({ address, vault = false }: { address: string; vault?: boolean }) {
+  const { copied, error, copy } = useCopy(address);
   return <View style={{ alignItems: 'center' }}>
-    {/* The padding is the code's quiet zone: scanners need a dark margin around it. */}
-    <View testID="receive-qr" style={{ marginTop: 18, padding: 12 }} accessibilityLabel="Bitcoin receiving address QR code">
-      <Svg width={QR_SIZE} height={QR_SIZE} viewBox={`0 0 ${qr.n} ${qr.n}`} fill={colors.text}>
-        {qr.dots.map(({ x, y }) => <Rect key={`${x}-${y}`} x={x + .07} y={y + .07} width={.86} height={.86} rx={.26}/>)}
-        {qr.finders.map(([x, y]) => <React.Fragment key={`${x}-${y}`}>
-          <Path fillRule="evenodd" d={`M${x} ${y}h7v7h-7z M${x + 1} ${y + 1}h5v5h-5z`}/>
-          <Rect x={x + 2} y={y + 2} width={3} height={3} rx={.4}/>
-        </React.Fragment>)}
-      </Svg>
-      <View pointerEvents="none" style={{ position: 'absolute', inset: 0, alignItems: 'center', justifyContent: 'center' }}>
-        <Icon name={vault ? 'vaultFine' : 'wallet'} size={29} color={colors.text}/>
-      </View>
+    <View style={{ marginTop: 18 }}><QrCard address={address} vault={vault}/></View>
+    <View style={{ alignSelf: 'stretch', marginTop: 18 }}>
+      <AddressBox heading={vault ? 'Your vault’s address' : 'Your bitcoin address'} address={address} vault={vault} testID={vault ? 'vault-address' : 'wallet-address'}/>
     </View>
-    <AddressLines address={address} vault={vault} testID={vault ? 'vault-address' : 'wallet-address'}/>
     <Pressable accessibilityRole="button" accessibilityLabel="Copy address" onPress={copy}
       style={({ pressed }) => ({ height: 40, marginTop: 16, paddingHorizontal: 22, borderRadius: 20, flexDirection: 'row', alignItems: 'center', gap: 7, backgroundColor: 'rgba(255,255,255,.08)', boxShadow: glass, transform: [{ scale: pressed ? .95 : 1 }] })}>
       <Icon name="copy" size={13} color="rgba(255,255,255,.64)"/>

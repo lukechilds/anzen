@@ -1,7 +1,9 @@
 import React, { useState } from 'react';
 import { ActivityIndicator, Pressable, View } from 'react-native';
 import { Text } from './ui/Text';
-import { colors, fonts, glass, styles as s } from './theme';
+import { fonts, styles as s } from './theme';
+import { Disc, Fine, Under, g } from './DarkSurfaces';
+import { Section } from './Home';
 
 // Vanity-search benchmarks, on the GPU and on the CPU. Rust runs them on fixed public inputs (the
 // GPU one with the same ramp guard as the desktop benchmark); nothing here touches keys or
@@ -50,36 +52,37 @@ export default function Benchmarks({ runner }: { runner: BenchmarkRunner }) {
     setRunning(null);
   }
   const gpu = results.get('gpu');
-  return <View testID="benchmarks" style={{ marginTop: 34 }}>
-    <Text style={s.sheetEyebrow}>Vanity search benchmarks</Text>
-    <View style={{ flexDirection: 'row', justifyContent: 'center', gap: 8, marginTop: 16 }}>
+  const pill = (chosen: boolean, pressed: boolean) => ({ height: 32, paddingHorizontal: 14, borderRadius: 16, justifyContent: 'center' as const,
+    backgroundColor: chosen ? '#fff' : 'rgba(255,255,255,.12)', opacity: running ? .5 : 1, transform: [{ scale: pressed ? .95 : 1 }] });
+  return <Section testID="benchmarks" title="Vanity search benchmarks">
+    {engines.map(({ engine, name }) => {
+      const result = results.get(engine);
+      return <View key={engine} testID={`benchmark-${engine}`} style={g.row}>
+        <Disc icon="gauge"/>
+        <View style={{ flex: 1, minWidth: 0 }}>
+          <Text style={g.title}>{name}</Text>
+          {result && 'error' in result ? <Text selectable style={[g.detail, { color: '#FF9D8A' }]}>{result.error}</Text>
+            : <Text style={g.detail}>{result ? details(result) : 'Not run yet'}</Text>}
+        </View>
+        {running === engine ? <ActivityIndicator color="#fff"/>
+          : result && 'rate' in result ? <Text testID={`benchmark-${engine}-rate`} style={{ color: '#fff', fontSize: 16.5, fontWeight: '500', fontFamily: fonts.number, fontVariant: ['tabular-nums'] }}>{rate(result.rate)}</Text> : null}
+        <Pressable accessibilityRole="button" accessibilityLabel={`Run the ${name} benchmark`} disabled={Boolean(running)} onPress={() => void run(engine)}
+          style={({ pressed }) => pill(true, pressed)}>
+          <Text style={{ color: '#000', fontSize: 14.5, fontWeight: '600' }}>Run</Text>
+        </Pressable>
+      </View>;
+    })}
+    {/* How long a run lasts. */}
+    <View style={{ flexDirection: 'row', alignItems: 'center', gap: 8, paddingHorizontal: 18, paddingTop: 8, paddingBottom: 12 }}>
+      <Text style={[g.detail, { flex: 1, marginTop: 0 }]}>Run for</Text>
       {durations.map(value => <Pressable key={value} accessibilityRole="button" accessibilityLabel={`Run for ${value} seconds`} aria-selected={seconds === value}
-        disabled={Boolean(running)} onPress={() => setSeconds(value)}
-        style={({ pressed }) => ({ height: 30, paddingHorizontal: 13, borderRadius: 15, justifyContent: 'center', backgroundColor: seconds === value ? 'rgba(255,255,255,.16)' : 'rgba(255,255,255,.06)', boxShadow: glass, opacity: running ? .5 : 1, transform: [{ scale: pressed ? .95 : 1 }] })}>
-        <Text style={{ color: seconds === value ? colors.text : colors.secondary, fontSize: 12, fontFamily: fonts.number, fontVariant: ['tabular-nums'] }}>{value} s</Text>
+        disabled={Boolean(running)} onPress={() => setSeconds(value)} style={({ pressed }) => pill(seconds === value, pressed)}>
+        <Text style={{ color: seconds === value ? '#000' : '#fff', fontSize: 14, fontWeight: '500', fontFamily: fonts.number, fontVariant: ['tabular-nums'] }}>{value} s</Text>
       </Pressable>)}
     </View>
-    <View style={{ marginTop: 14 }}>
-      {engines.map(({ engine, name }) => {
-        const result = results.get(engine);
-        return <View key={engine} testID={`benchmark-${engine}`} style={{ flexDirection: 'row', alignItems: 'center', gap: 12, paddingVertical: 14, borderBottomColor: colors.border, borderBottomWidth: 1 }}>
-          <View style={{ flex: 1 }}>
-            <Text style={{ color: colors.text, fontSize: 14, fontWeight: '500' }}>{name}</Text>
-            {result && 'error' in result ? <Text selectable style={[s.errorText, { marginTop: 3 }]}>{result.error}</Text>
-              : <Text style={[s.tiny, { color: colors.quiet, marginTop: 3 }]}>{result ? details(result) : 'Not run yet'}</Text>}
-          </View>
-          {running === engine ? <ActivityIndicator color={colors.mint}/>
-            : result && 'rate' in result ? <Text testID={`benchmark-${engine}-rate`} style={{ color: colors.text, fontSize: 15, fontFamily: fonts.number, fontVariant: ['tabular-nums'] }}>{rate(result.rate)}</Text> : null}
-          <Pressable accessibilityRole="button" accessibilityLabel={`Run the ${name} benchmark`} disabled={Boolean(running)} onPress={() => void run(engine)}
-            style={({ pressed }) => ({ height: 30, paddingHorizontal: 13, borderRadius: 15, justifyContent: 'center', backgroundColor: 'rgba(255,255,255,.08)', boxShadow: glass, opacity: running ? .4 : 1, transform: [{ scale: pressed ? .95 : 1 }] })}>
-            <Text style={{ color: colors.text, fontSize: 12, fontWeight: '500' }}>Run</Text>
-          </Pressable>
-        </View>;
-      })}
-    </View>
-    <Text style={[s.tiny, { color: colors.quiet, textAlign: 'center', marginTop: 8 }]}>
-      GPU runs warm up for a second first. Keep the app open: phones only run the GPU in the foreground.
-    </Text>
-    {gpu && 'device' in gpu && <Text style={[s.footnote, { marginTop: 18 }]}>{gpu.device}</Text>}
-  </View>;
+    <Under>
+      <Fine>GPU runs warm up for a second first. Keep the app open: phones only run the GPU in the foreground.</Fine>
+      {gpu && 'device' in gpu && <Text style={[s.footnote, { marginTop: 12, textAlign: 'left' }]}>{gpu.device}</Text>}
+    </Under>
+  </Section>;
 }

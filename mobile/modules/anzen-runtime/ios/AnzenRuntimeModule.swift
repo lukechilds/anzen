@@ -116,6 +116,33 @@ public final class AnzenRuntimeModule: Module {
         }
       }
     }
+    // A note about what the wallet or the vault is, shown as a popover from the pill that names it.
+    AsyncFunction("explain") { (icon: String, title: String, lines: [String], x: Double, y: Double, width: Double, height: Double) in
+      PlaceNote.show(icon: icon, title: title, lines: lines, from: CGRect(x: x, y: y, width: width, height: height))
+    }.runOnQueue(.main)
+    // The switch between the wallet and the vault: the system's segmented control.
+    View(PlaceSwitchView.self) {
+      Events("onChange")
+      Prop("place") { (view: PlaceSwitchView, place: String) in view.place = place }
+    }
+    // The bar of buttons at the top of a screen, over what scrolls beneath it.
+    View(EdgeBarView.self) {
+      Prop("watch") { (view: EdgeBarView, watch: String) in view.watch = watch }
+      Prop("edge") { (view: EdgeBarView, edge: String) in view.side = edge }
+      Prop("off") { (view: EdgeBarView, off: Bool) in view.off = off }
+    }
+    // The landscape behind the wallet and the vault (LandscapeView.swift). The app names the
+    // scene, and while a finger drags towards another scene, which one and how far.
+    View(LandscapeView.self) {
+      Prop("scene") { (view: LandscapeView, scene: String) in view.wanted = scene }
+      Prop("scrubTo") { (view: LandscapeView, scene: String) in view.wantedScrubTo = scene }
+      Prop("scrubAmount") { (view: LandscapeView, amount: Double) in view.wantedScrub = Float(amount) }
+      Prop("fadeTop") { (view: LandscapeView, height: Double) in view.fadeTop = height }
+      Prop("fadeBottom") { (view: LandscapeView, height: Double) in view.fadeBottom = height }
+      Prop("leans") { (view: LandscapeView, leans: Bool) in view.leans = leans }
+      Prop("soft") { (view: LandscapeView, soft: Bool) in view.soft = soft }
+      OnViewDidUpdateProps { (view: LandscapeView) in view.update() }
+    }
   }
 
   // Where this phone's devices are stored: unreadable while the phone is locked, and excluded

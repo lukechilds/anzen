@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { policyDevices, openVaultPanel, closeVaultPanel, setUpVault, declinedOnSigner, recoverWithSigner, openSignerRecovery, approveOnSigner, signerShows, useDevice, deviceId } from './helpers';
+import { policyDevices, openVaultPanel, closeVaultPanel, setUpVault, declinedOnSigner, recoverWithSigner, openSignerRecovery, approveOnSigner, signerShows, useDevice, deviceId, openVault, newWalletPhone, fillPayment } from './helpers';
 import { startTestHost } from './host';
 
 let host: Awaited<ReturnType<typeof startTestHost>>;
@@ -12,7 +12,7 @@ test('both compromised devices can jointly drain the vault immediately', async (
   const original = await deviceId(page, 'wallet');
   // A separate phone supplies the attacker's destination. The original pair represents
   // both compromised keys; no private state is copied into the receiving device.
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click(); await w('Get started').click();
+  await newWalletPhone(page); await w('Create my wallet').click();
   const receiver = await deviceId(page, 'wallet');
   await w('↓ Receive').click();
   const destination = (await wallet.getByTestId('wallet-address').textContent())!;
@@ -36,9 +36,9 @@ test('cloud ciphertext and public vault data cannot authorize unrelated attacker
   await approve();
   await openVaultPanel(wallet, 'Vault settings'); await w('Recovery backup').click(); await approveOnSigner(page, 'Approve recovery backup'); await expect(wallet.getByText('Recovery backup saved.')).toBeVisible();
   const originalSigner = await deviceId(page, 'signer');
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click();
+  await newWalletPhone(page);
   await page.getByRole('button', { name: 'New signer device', exact: true }).click();
-  await w('Get started').click(); await setUpVault(page, wallet);
+  await w('Create my wallet').click(); await setUpVault(page, wallet);
   const attackerSigner = await deviceId(page, 'signer');
   // Public vault information is assumed exposed, as in the CLI cloud-compromise test.
   // The original signer only shares existing public information; it approves no new action.
@@ -74,14 +74,13 @@ test('a stolen phone exposes hot funds but the owner can rotate cold funds away'
   await node('Fund address');
 
   // The attacker's receiving phone and the owner's replacement are separate devices.
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click(); await w('Get started').click();
+  await newWalletPhone(page); await w('Create my wallet').click();
   const attacker = await deviceId(page, 'wallet');
   await w('↓ Receive').click();
   const destination = (await wallet.getByTestId('wallet-address').textContent())!;
   await useDevice(page, 'wallet', stolenPhone);
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0100', { timeout: 60_000 });
-  await w('↑ Send').click(); await wallet.getByLabel('Destination address', { exact: true }).fill(destination);
-  await wallet.getByLabel('Amount in sats', { exact: true }).fill('500000');
+  await w('↑ Send').click(); await fillPayment(wallet, destination, 500_000);
   await w('Review payment').click(); await w('Confirm and send').click();
   await expect(wallet.getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible(); await node('Mine confirmation');
   // The phone has no way to move savings alone: the thief can only ask the signer, which refuses.
@@ -96,7 +95,7 @@ test('a stolen phone exposes hot funds but the owner can rotate cold funds away'
 
   // The owner recovers using the surviving HWW and exported ciphertext, without opening
   // the compromised phone or approving its proposed destination.
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click(); await w('Get started').click();
+  await newWalletPhone(page); await w('Create my wallet').click();
   const owner = await deviceId(page, 'wallet');
   await recoverWithSigner(page);
   await page.getByRole('button', { name: 'Load latest exported backup', exact: true }).click();
@@ -112,15 +111,16 @@ test('a stolen phone exposes hot funds but the owner can rotate cold funds away'
   await expect(wallet.getByText('Vault rotation broadcast. Once it confirms, finish on your signer.')).toBeVisible();
   await node('Mine confirmation'); await w('Finish on signer').click();
   await approveOnSigner(page, 'Use the rotated vault');
-  await expect(wallet.getByText('−₿0.1000', { exact: true })).toBeVisible();
-  await expect(wallet.getByText('≤ ₿0.5000', { exact: true })).toBeVisible();
+  await openVault(wallet);
+  await expect(wallet.getByText('₿0.1000 a month', { exact: true })).toBeVisible();
+  await expect(wallet.getByText('₿0.5000 in an emergency', { exact: true })).toBeVisible();
   await openVaultPanel(wallet, 'Vault settings');
   await w('Review recovered wallet funds').click(); await w('Confirm recovered wallet transfer').click();
   await expect(wallet.getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible(); await node('Mine confirmation');
   await node('Advance 31 days');
   await useDevice(page, 'wallet', stolenPhone);
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0000', { timeout: 60_000 });
-  await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
+  await closeVaultPanel(wallet); await openVault(wallet);
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0000');
   await openVaultPanel(wallet, 'Monthly allowance'); await w('Withdraw monthly allowance').click(); await expect(wallet.getByRole('alert')).toBeVisible();
   await openVaultPanel(wallet, 'Emergency access'); await w('Start emergency access').click(); await expect(wallet.getByRole('alert')).toBeVisible();
@@ -128,6 +128,6 @@ test('a stolen phone exposes hot funds but the owner can rotate cold funds away'
   await useDevice(page, 'wallet', attacker);
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0050', { timeout: 60_000 });
   await useDevice(page, 'wallet', owner);
-  await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
+  await closeVaultPanel(wallet); await openVault(wallet);
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText(/^₿2\./);
 });

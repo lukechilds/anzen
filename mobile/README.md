@@ -50,6 +50,12 @@ accepts browser WebSockets. Mutinynet uses:
 - `wss://mutinynet.com/electrum-websocket`
 - `wss://electrum.mutinynet.arkade.sh`
 
+Amounts are shown with what they are worth in dollars. The price comes from
+`https://mempool.space/api/v1/prices`, asked for while the wallet is open on Mutinynet or
+mainnet (never on regtest, and never by a signer). The request carries nothing about the
+wallet; that server sees only that this device asked. The figure is for reading: nothing is
+built or checked from it, and without it amounts show in bitcoin alone (`src/price.ts`).
+
 Each Mutinynet wallet device randomly chooses its preferred Electrum server on opening. Connection
 attempts time out after 8 seconds; unanswered requests time out after 15 seconds. A
 failed operation restarts once on the other server, which becomes preferred if successful.
@@ -92,8 +98,9 @@ spurious hint can delay or repeat a refresh but never changes wallet state.
   automatic refresh more than 1,000 blocks behind skips syncing and keeps the last synced
   balance (including a never-synced wallet on a long chain) and offers **Catch up**.
 
-The vault refreshes only while it is open, so opening the app still never fetches
-savings. The native app runs the same listener on a Rust thread; the app asks it for changes
+The vault is read in the background as well, from the moment the app opens, so that unlocking
+it shows it at once. What was read stays off the screen until the owner unlocks the vault.
+The native app runs the same listener on a Rust thread; the app asks it for changes
 once a second through `anzen_mobile_watch`, which never waits behind a running command.
 
 Devices, their session IDs and simulated cloud objects survive reload in this browser
@@ -144,7 +151,7 @@ Docker container remains alive.
 Opened from the host's link, the emulator offers **Regtest** alongside Mutinynet and Mainnet
 and starts there. The link records the regtest devices' public IDs, so a refresh reopens the
 same pair while the same host is running.
-Vault balances stay hidden until you open the Vault tab, and hide again when you leave it or the app. A host restart still creates a new
+Vault balances stay hidden until you unlock the vault, and hide again when you leave it or the app. A host restart still creates a new
 session; old browser device records are retained, not automatically attached to the new
 session or overwritten. Keep an exported recovery backup rather than relying on browser
 storage or the playground session as your only copy.
@@ -156,9 +163,58 @@ device concurrently. This is **not** hardware or OS-keychain protection: scripts
 the same origin can use the key, and clearing browser data removes it. The simulated devices
 are separate test instances, not independent security boundaries against a compromised origin.
 
-A new phone needs no setup: its wallet is created on first open, and a short welcome explains
-that it is protected by Face ID and backed up, encrypted, across the owner's Apple devices.
-(That backup is the intended product behaviour; the app does not implement it yet.)
+A new phone needs no setup. Its first screen says what a wallet here is (where its key is made,
+what opens it, and where it is saved) and has one button, **Create my wallet**; the steps of
+making it tick off, and the wallet is there. An empty wallet puts **Receive** first.
+
+The wallet's own screen does not scroll: the balance at the top, and the latest payments (four,
+fewer on a short screen) at the foot of it above the buttons. **See all** opens every payment on a
+page of its own, laid over the blurred landscape as Settings is.
+
+The wallet's flows are screens of their own over the landscape, one decision on each
+(`src/WalletFlows.tsx`). **Receive** shows the address as a code on a light card and in groups of
+four, to copy or share. **Send** is four screens: who to (pasted or typed, and shown in groups
+once Rust has said it is an address), how much (on the app's own keys, in bitcoin, or in sats
+where amounts are shown in sats), a check of everything that will happen, and sent. A payment
+on its way in takes the pill under the balance until it confirms.
+
+The vault's are the same (`src/VaultFlows.tsx`). **Meeting the signer** is a screen, not a sheet:
+looking for it, then what its own screen will show (the address of the vault being made, or the
+rules being set) while its owner approves, then done. **Add savings** shows the vault's address,
+and offers to send from this phone's wallet. **Vault rules** is two screens: the two numbers,
+each stepped up or down or typed, with what they come to over the year; then the year in plain
+words, with the most that could leave without the signer stated as a number, before the signer
+is asked. Taking an allowance, emergency access and moving everything remain sheets.
+
+On an iPhone with Liquid Glass, what a screen shows rises into place where elsewhere it fades
+in: the system's glass does not draw in a view made while anything above it is see-through.
+
+### Saved keys
+
+A wallet's keys are saved once, as they are made, with the platform: on an iPhone in iCloud
+Keychain, as an item that syncs to the owner's other Apple devices and that only this app can
+read (`KeyBackup.swift`); in the emulator in a store every simulated phone of a session shares
+(`public/runtime/keychain.mjs`). Android has no store yet, and the app says the keys are on the
+phone only. A phone in hardware wallet mode never saves its key: the two keys of a vault are not
+to sit in one Apple Account.
+
+Rust decides what is saved, when, and what a saved record means
+(`anzen-wallet/src/application/key_backup.rs`); the platform's store can add, list and read, and
+has no way to replace or remove. A record is everything `phone/device.json` holds, under a name
+that is the hash of what it is, so two different keys can never share a name. Each time the app
+opens, a key the store no longer has is saved again. The app can tell a key was saved for
+syncing; it cannot tell whether iCloud Keychain is switched on, so the recovery phrase in
+Settings stays the way back that needs nothing else.
+
+A phone with no wallet yet looks for saved ones before making its own, and offers them: **Restore
+wallet** puts the same keys back, **Start a new wallet** does not ask again. A phone that already
+made an empty wallet is offered a saved one it has not been shown before, and Settings has
+**Restore a saved wallet**; as with a typed phrase, only before vault setup and only while the
+wallet it replaces has no transactions. Restoring asks for the owner first.
+
+Anyone who takes over the Apple Account (its password, a sign-in code and a device's passcode)
+gets what the phone alone can do: its wallet, and a vault's monthly allowance and emergency
+access. The savings still need the signer.
 
 The signer is drawn as a hardware device, a dark pebble with its display at the top and the
 Anzen logo beneath, not as a phone. Like a hardware wallet it shows one fact per screen:
@@ -211,8 +267,8 @@ has already confirmed. Reload alone never approves or broadcasts a policy.
 
 ### Fund and exercise a policy
 
-After setup the Vault tab opens the vault: **Deposit** shows its address and scannable QR code to fund
-with the chain controls. Then **Set monthly allowance** sets the monthly and emergency
+After setup, **Unlock vault** opens the vault: **Add** shows its address and scannable QR code to fund
+with the chain controls. Then **Set a monthly allowance** sets the monthly and emergency
 amounts in bitcoin, with suggestions sized to the balance. **Continue on signer** and
 approve the plain-language summary on the signer; the phone activates it.
 Mine a confirmation. The chain controls advance mock time by a week, 31 days or 13 months;
@@ -251,6 +307,21 @@ ledger for current combined and targeted test results; installed native-app veri
 remains unfinished.
 
 ### Lost-phone recovery
+
+With the lost phone's keys saved (see **Saved keys**), a new phone needs no backup file:
+
+1. Open the app on the new phone and choose **Restore wallet**. The wallet and its bitcoin are
+   back; the vault still needs the signer.
+2. In **Vault**, choose **Recover with your signer**, then **Share vault details** on the
+   signer, then **Use the saved key**. The saved key takes the place of the backup file and of
+   the signer's approval to open it. A vault only ever moves to a key no other phone has held,
+   so a phone restored with the lost phone's own wallet gets a new wallet here; the restored one
+   is set aside on the device and becomes the key recovered from.
+3. Continue from step 4 below: rotate, finish on the signer, and move the old wallet's bitcoin
+   across with **Review recovered wallet funds**.
+
+A phone that chose **Start a new wallet** does the same from step 2. Without saved keys, the
+recovery backup does it:
 
 1. Setup saved an encrypted recovery backup to the cloud, and every change saves it again.
 2. Choose **New phone**. In **Vault**, choose **Recover with your signer**,
@@ -394,12 +465,18 @@ the browser and the other for a device.
 | | On a device | In the browser |
 | --- | --- | --- |
 | Sheets | UIKit sheets (`react-native-screens`): grabber, swipe to dismiss, sized to their content, kept above the keyboard | The emulator's drawn sheet |
-| Wallet and Vault tabs | The system tab bar | The drawn glass pill |
+| What scrolls under the top bar | Blurred by the system's scroll edge effect on iOS 26 and later (`EdgeBarView`), and faded into a strip of the landscape laid over it | A mask and a strip of backdrop filters |
+| The landscape behind the wallet and the vault | A Metal view in the Anzen runtime module (`LandscapeView.swift`), which morphs between scenes itself. On the wallet's and the vault's own screens its camera moves a little with the way the phone is held (Core Motion), unless Reduce Motion is on. The land's points are worked out once per scene and turned by the shader; the strip of it that content fades into is a copy of the same frame, not a second drawing; and behind a page one blurred frame is drawn and kept | A canvas (`Landscape.web.tsx`) |
+| The backdrop of everything but the wallet's and the vault's own screens, the welcome and vault setup | The landscape blurs itself to its colours (`soft` on `LandscapeView`: the scene drawn small, blurred, and its middle stretched back). The system's blur materials are not used here because they turn the colours grey | The landscape's own CSS blur and dimming (`soft` on `Landscape`) |
+| Glass (cards, pills, buttons) | Liquid Glass on iOS 26 and later (`expo-glass-effect`); the system's blur (`expo-blur`) before that | A backdrop filter |
+| The switch between wallet and vault | The system's segmented control (`PlaceSwitchView`, in the Anzen runtime module) | A drawn glass capsule |
+| The note that says what a wallet or a vault is | The system's popover, from the pill that names it | A drawn glass box |
 | Owner check | Face ID, Touch ID or the passcode (`expo-local-authentication`) | A simulated Face ID animation |
+| The wallet's saved keys | iCloud Keychain (`KeyBackup.swift`, in the Anzen runtime module) | A store shared by the session's phones (`keychain.mjs`) |
 | Settings | `Switch`, alerts and action sheets, which ask before they apply | Questions that open under the row |
 | Paste | The system paste button, which reads the clipboard without a permission prompt | A plain button |
 | Number pads and multi-line fields | A Done bar above the keyboard | The browser's own keyboard |
-| Feedback | Haptics for a sent payment, an approval, a failure, a tab change | None |
+| Feedback | Haptics for a sent payment, an approval, a failure, a move between wallet and vault | None |
 | Safe areas, pull to refresh | From the device | Drawn status bar and home indicator |
 
 Android uses the same native layer with its own parts where the two systems differ: Material's
@@ -410,18 +487,29 @@ then out of the vault, before it leaves the app. Its windows are marked secure, 
 wallet out of the recent-apps picture, screenshots and screen recordings (Android takes that
 picture before the app can cover itself, as it does on iOS).
 
-The welcome sheet says only what is true of the device it is on. The emulator stands in for a
-phone whose keys are backed up across its owner's Apple devices, and says so. A real phone keeps
-its keys in its own keychain and nowhere else, so there the sheet says that, points to the
-recovery phrase in Settings, and names the lock the owner has actually set up (Face ID, Touch ID,
-the passcode, or none).
+The welcome says only what is true of the device it is on, as Rust reports it: that the keys
+are saved to iCloud Keychain, or, where there is no store, that the recovery phrase in Settings
+is the way back. It names the lock the owner has actually set up (Face ID, Touch ID, the
+passcode, or none).
 
 The app icon is the mark the screens show behind the balance, drawn by
 `scripts/make-icon.swift` into `assets/`.
 
 Text follows the person's text-size setting up to 1.3×, the largest the fixed layouts hold.
-The app asks for Face ID when it opens, when the vault opens and before money moves; that check
-guards what the app shows and starts, and is separate from how Rust and the keychain protect keys.
+The app asks for Face ID when it opens, when the vault opens (unless it was open in the last five
+minutes and the app has stayed in front), and before anything that moves money, uses a key or
+changes what protects them: payments and withdrawals, every other vault action and every
+request sent to the signer, showing or replacing the recovery phrase, restoring a saved wallet,
+exporting descriptors, forgetting a vault, and changing network, role or signer. A phone in
+hardware wallet mode locks the same way and asks before each approval. Left without a touch or
+a keystroke for a minute, the app asks again and stays covered if the check does not pass;
+something still running (a signer's review, a payment being sent) counts as use. While the
+check is up the screen keeps its landscape, with nothing of the wallet on it. Once a check has
+not passed, the landscape turns to the welcome's (the hills under the night sky) under the app's
+name and one button that asks again, **Unlock**; when one passes it turns back and the wallet
+arrives. Put away, the app is covered by its landscape alone, for the app switcher's picture. The emulator
+does this only when opened with `#idle=<seconds>`. The check guards what the app shows and
+starts, and is separate from how Rust and the keychain protect keys.
 
 To look at the native interface without a phone, build for the simulator
 (`xcodebuild -workspace ios/Anzen.xcworkspace -scheme Anzen -configuration Release -sdk iphonesimulator ONLY_ACTIVE_ARCH=YES ARCHS=arm64`;

@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { closeVaultPanel, openVaultPanel, policyDevices, approveOnSigner } from './helpers';
+import { closeVaultPanel, openVaultPanel, policyDevices, approveOnSigner, openVault } from './helpers';
 import { startTestHost } from './host';
 
 let host: Awaited<ReturnType<typeof startTestHost>>;
@@ -47,8 +47,9 @@ for (const interruption of ['lost reply', 'page reload'] as const) {
     await expect(wallet.getByText('Allowance approved.')).toBeVisible();
     expect(new Set(transactions).size).toBe(1);
     await context.unroute('**/chain');
-    await expect(wallet.getByText('−₿0.1000', { exact: true })).toBeVisible();
-    await expect(wallet.getByText('≤ ₿0.5000', { exact: true })).toBeVisible();
+    await openVault(wallet);
+    await expect(wallet.getByText('₿0.1000 a month', { exact: true })).toBeVisible();
+    await expect(wallet.getByText('₿0.5000 in an emergency', { exact: true })).toBeVisible();
     await node('Advance 31 days'); await openVaultPanel(wallet, 'Monthly allowance');
     await w('Withdraw monthly allowance').click();
     await expect(wallet.getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible();

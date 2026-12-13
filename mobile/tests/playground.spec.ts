@@ -1,5 +1,5 @@
 import { test, expect } from '@playwright/test';
-import { policyDevices, openVaultPanel, closeVaultPanel, vaultAddress, vaultCaughtUp, setUpVault, declinedOnSigner, recoverWithSigner, openSignerRecovery, approveOnSigner, signerShows, fundedText, useDevice, deviceId } from './helpers';
+import { policyDevices, openVaultPanel, closeVaultPanel, vaultAddress, vaultCaughtUp, setUpVault, declinedOnSigner, recoverWithSigner, openSignerRecovery, approveOnSigner, signerShows, fundedText, useDevice, deviceId, openVault, newWalletPhone, fillPayment } from './helpers';
 import { startTestHost } from './host';
 import { readdir } from 'node:fs/promises';
 
@@ -26,7 +26,7 @@ test('two device screens pair, fund, sign, activate, enforce a timelock and with
   const walletButton = (name: string) => wallet.getByRole('button', { name, exact: true });
   const signerButton = (name: string) => signer.getByRole('button', { name, exact: true });
   // Setup is one tap: no messages to carry, and the recovery backup is saved to the cloud.
-  await walletButton('Get started').click();
+  await walletButton('Create my wallet').click();
   await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
   await walletButton('Set up vault').click();
  
@@ -48,7 +48,7 @@ test('two device screens pair, fund, sign, activate, enforce a timelock and with
   await openVaultPanel(wallet, 'Vault policy');
   await wallet.getByLabel('Monthly allowance in BTC', { exact: true }).fill('0.1');
   await wallet.getByLabel('Emergency access in BTC', { exact: true }).fill('0.5');
-  await walletButton('Continue on signer').click();
+  await walletButton('Review rules').click(); await walletButton('Continue on signer').click();
  
   await signerShows(page, 'Annual vault policy');
   await signerShows(page, '₿0.1000 a month');
@@ -70,13 +70,18 @@ test('two device screens pair, fund, sign, activate, enforce a timelock and with
   await expect(wallet.getByText('₿0.1000', { exact: true })).toBeVisible({ timeout: 60_000 });
   await expect(wallet.getByText(/Protected by two independent keys|Vault policy/)).toHaveCount(0);
   await walletButton('↑ Send').click();
-  await wallet.getByLabel('Destination address', { exact: true }).fill(address!);
-  await wallet.getByLabel('Amount in sats', { exact: true }).fill('50000');
+  await fillPayment(wallet, address!, 50_000);
+  await expect(wallet.getByTestId('send-amount')).toHaveText('₿0.0005');
   await walletButton('Review payment').click();
-  await expect(wallet.getByText('50000 sats', { exact: true })).toBeVisible();
-  await expect(wallet.getByText(/^Fee: \d+ sats · Total: \d+ sats$/)).toBeVisible();
+  // Everything that will happen, before it does: the amount, the fee and what is left.
+  await expect(wallet.getByTestId('confirm-amount')).toHaveText('₿0.0005');
+  await expect(wallet.getByTestId('confirm-address')).toHaveText(address!);
+  await expect(wallet.getByText(/^\d{2,5} sats$/)).toBeVisible();
+  await expect(wallet.getByText(/^₿0\.099\d{5}$/)).toBeVisible();
   await walletButton('Confirm and send').click();
   await expect(wallet.getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible();
+  await expect(wallet.getByTestId('sent-amount')).toHaveText('₿0.0005');
+  await closeVaultPanel(wallet);
   await expect(walletButton('↓ Receive')).toBeEnabled();
   await expect(wallet.getByText('₿0.1000', { exact: true })).toHaveCount(0);
   await page.setViewportSize({ width: 390, height: 844 });
@@ -100,7 +105,9 @@ test('two device screens pair, fund, sign, activate, enforce a timelock and with
       await route.fulfill({ response });
     } else await route.continue();
   });
+  // Back in the vault moments after leaving it, it opens by itself; otherwise it is unlocked.
   await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
+  if (await walletButton('Unlock vault').count()) await walletButton('Unlock vault').click();
   await requested;
   await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Wallet', exact: true }).click();
   release();
@@ -109,11 +116,13 @@ test('two device screens pair, fund, sign, activate, enforce a timelock and with
   await expect(wallet.getByRole('tab', { name: 'Wallet', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(wallet.getByText('Monthly allowance', { exact: true })).toHaveCount(0);
   await expect(wallet.getByTestId('device-screen')).toHaveAttribute('data-vault-height', '');
-  await page.context().unroute('**/chain');
+  // A vault read that is still being held when the hold comes off finishes first: taking the
+  // route away under it would fail the answer it is about to give.
+  await page.context().unrouteAll({ behavior: 'wait' });
   await page.screenshot({ path: 'test-results/playground-signed.png', fullPage: true });
   await page.reload();
  
-  await expect(walletButton('Get started')).toHaveCount(0);
+  await expect(walletButton('Create my wallet')).toHaveCount(0);
   await expect(walletButton('↓ Receive')).toBeVisible();
   await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
   expect(await vaultAddress(wallet)).toBe(address);
@@ -132,7 +141,7 @@ test('the emulator reopens where it left off and asks once before switching to r
   const wallet = page.getByTestId('device-wallet');
   // Opened from the host's link, the emulator starts on regtest with a fresh pair.
   await expect(page.getByRole('tab', { name: 'Regtest', exact: true })).toHaveAttribute('aria-selected', 'true');
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   const phone = await deviceId(page, 'wallet');
   expect(phone).toBeTruthy();
   // Only the host's capability and port stay in the URL.
@@ -146,9 +155,10 @@ test('the emulator reopens where it left off and asks once before switching to r
   await page.getByRole('button', { name: 'Cancel', exact: true }).click();
   await expect(page.getByRole('tab', { name: 'Regtest', exact: true })).toHaveAttribute('aria-selected', 'true');
   await expect(wallet.getByTestId('bitcoin-balance')).toBeVisible();
-  // Start over replaces the pair.
+  // Start over replaces the pair. The new phone is offered the wallet the first one saved, and makes its own.
   await page.getByRole('button', { name: 'Start over', exact: true }).click();
-  await expect(wallet.getByRole('button', { name: 'Get started', exact: true })).toBeVisible();
+  await wallet.getByRole('button', { name: 'Start a new wallet', exact: true }).click();
+  await expect(wallet.getByRole('button', { name: 'Create my wallet', exact: true })).toBeVisible();
   expect(await deviceId(page, 'wallet')).not.toBe(phone);
 });
 
@@ -233,7 +243,7 @@ test('signer reviews public recovery requests, rejects early fallback, and revok
   const signer = page.getByTestId('device-signer');
   const w = (name: string) => wallet.getByRole('button', { name, exact: true });
   const s = (name: string) => signer.getByRole('button', { name, exact: true });
-  await w('Get started').click(); await setUpVault(page, wallet);
+  await w('Create my wallet').click(); await setUpVault(page, wallet);
   const address = await vaultAddress(wallet);
   await page.getByLabel('Funding address', { exact: true }).fill(address);
   await page.getByRole('button', { name: 'Fund address', exact: true }).click();
@@ -241,14 +251,14 @@ test('signer reviews public recovery requests, rejects early fallback, and revok
   await vaultCaughtUp(page, wallet); await openVaultPanel(wallet, 'Vault policy');
   await wallet.getByLabel('Monthly allowance in BTC', { exact: true }).fill('0.1');
   await wallet.getByLabel('Emergency access in BTC', { exact: true }).fill('0.5');
-  await w('Continue on signer').click(); await approveOnSigner(page, 'Approve and sign policy');
+  await w('Review rules').click(); await w('Continue on signer').click(); await approveOnSigner(page, 'Approve and sign policy');
   await expect(wallet.getByText('Allowance approved.')).toBeVisible();
   await page.getByRole('button', { name: 'Mine confirmation', exact: true }).click();
   await expect(page.getByRole('button', { name: 'Mine confirmation', exact: true })).toBeEnabled();
   await closeVaultPanel(wallet); await vaultCaughtUp(page, wallet);
   const originalPhone = await deviceId(page, 'wallet');
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click();
-  await w('Get started').click();
+  await newWalletPhone(page);
+  await w('Create my wallet').click();
   await recoverWithSigner(page); await w('Use this wallet’s fresh address').click();
   await w('Request HWW fallback').click();
   await signerShows(page, /Bitcoin accepts this only 388 days after each input confirmed/);
@@ -289,8 +299,8 @@ test('a fresh phone restores, rotates and preserves policy with explicit signer 
   await openVaultPanel(wallet, 'Vault settings'); await w('Recovery backup').click(); await approveOnSigner(page, 'Approve recovery backup'); await expect(wallet.getByText('Recovery backup saved.')).toBeVisible();
   const savedBackup = page.getByRole('button', { name: 'Load latest exported backup', exact: true });
   await expect(savedBackup).toBeVisible();
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click();
-  await w('Get started').click();
+  await newWalletPhone(page);
+  await w('Create my wallet').click();
   await recoverWithSigner(page); await savedBackup.click();
   await w('Check restored key').click();
   await expect(wallet.getByRole('alert')).toContainText('failed to read');
@@ -323,8 +333,9 @@ test('a fresh phone restores, rotates and preserves policy with explicit signer 
   await w('Finish on signer').click();
   await approveOnSigner(page, 'Use the rotated vault');
   await expect(signer.getByText('Signer paired with the rotated vault. The spending limits are preserved.')).toBeVisible();
-  await expect(wallet.getByText('−₿0.0800', { exact: true })).toBeVisible();
-  await expect(wallet.getByText('≤ ₿0.2500', { exact: true })).toBeVisible();
+  await openVault(wallet);
+  await expect(wallet.getByText('₿0.0800 a month', { exact: true })).toBeVisible();
+  await expect(wallet.getByText('₿0.2500 in an emergency', { exact: true })).toBeVisible();
   await expect(wallet.getByText(address, { exact: true })).toHaveCount(0);
   await vaultAddress(wallet);
   await openVaultPanel(wallet, 'Monthly allowance'); await w('Withdraw monthly allowance').click();
@@ -344,7 +355,7 @@ test('a fresh phone restores, rotates and preserves policy with explicit signer 
   await expect(wallet.getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible(); await node('Mine confirmation');
   await useDevice(page, 'wallet', originalPhone);
   await expect(wallet.getByText('₿0.0000', { exact: true })).toBeVisible({ timeout: 60_000 });
-  await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
+  await closeVaultPanel(wallet); await openVault(wallet);
   await expect(wallet.getByText('₿0.0000', { exact: true })).toBeVisible();
   await openVaultPanel(wallet, 'Monthly allowance'); await w('Withdraw monthly allowance').click(); await expect(wallet.getByRole('alert')).toBeVisible();
   await openVaultPanel(wallet, 'Emergency access'); await w('Start emergency access').click(); await expect(wallet.getByRole('alert')).toBeVisible();
@@ -354,9 +365,9 @@ test('a signer protecting another vault refuses setup, leaving the phone free to
   await page.goto(url);
   const wallet = page.getByTestId('device-wallet');
   const w = (name: string) => wallet.getByRole('button', { name, exact: true });
-  await w('Get started').click(); await setUpVault(page, wallet);
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click();
-  await w('Get started').click(); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
+  await w('Create my wallet').click(); await setUpVault(page, wallet);
+  await newWalletPhone(page);
+  await w('Create my wallet').click(); await wallet.getByRole('tab', { name: 'Vault', exact: true }).click();
   await w('Set up vault').click();
   await expect(wallet.getByRole('alert')).toHaveText('This signer already protects another vault.');
   await w('Cancel').click();
@@ -364,7 +375,7 @@ test('a signer protecting another vault refuses setup, leaving the phone free to
   await expect(w('Set up vault')).toBeVisible(); await expect(w('Finish setup')).toHaveCount(0);
   await page.getByRole('button', { name: 'New signer device', exact: true }).click();
   await setUpVault(page, wallet);
-  await expect(w('Deposit')).toBeVisible();
+  await openVault(wallet);
 });
 
 test('narrow playground remains usable without horizontal scrolling', async ({ page }) => {
@@ -373,6 +384,70 @@ test('narrow playground remains usable without horizontal scrolling', async ({ p
   await expect(page.getByTestId('device-wallet')).toBeVisible();
   expect(await page.evaluate(() => document.documentElement.scrollWidth <= window.innerWidth)).toBe(true);
   await page.screenshot({ path: 'test-results/playground-narrow.png', fullPage: true });
+});
+
+test('a new phone restores the lost phone’s wallet from its saved keys, then takes the vault back with the signer', async ({ page }) => {
+  const { wallet, signer, w, node, address, approve } = await policyDevices(page, url, { monthly: '0.08', emergency: '0.25' });
+  await approve();
+  // The lost phone's own wallet holds bitcoin too.
+  await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Wallet', exact: true }).click();
+  await w('↓ Receive').click();
+  const hotAddress = (await wallet.getByTestId('wallet-address').textContent())!;
+  await page.getByLabel('Funding address', { exact: true }).fill(hotAddress);
+  await page.getByLabel('Funding amount in sats', { exact: true }).fill('1000000');
+  await node('Fund address');
+  // A new phone is offered the wallet, and restoring it brings its bitcoin straight back.
+  await newWalletPhone(page, true);
+  await expect(wallet.getByText('Wallet restored.', { exact: true })).toBeVisible();
+  await expect(wallet.getByTestId('bitcoin-balance')).toHaveText(/^₿0\.0100/, { timeout: 60_000 });
+  // The vault needs the signer. No backup file is loaded: the saved key stands in for it. This
+  // phone holds that key as its own wallet, so it gets a new wallet to move the vault to.
+  await recoverWithSigner(page);
+  await expect(wallet.getByLabel('Encrypted cloud backup JSON', { exact: true })).toHaveValue('');
+  await expect(wallet.getByText(/^This phone was restored with the lost phone’s wallet\./)).toBeVisible();
+  await w('Use the saved key').click();
+  await expect(wallet.getByText(/^Old key recovered: .*Rotation is still required/)).toBeVisible();
+  await w('Propose restored vault rotation').click();
+  await signerShows(page, 'Rotate the recovered vault');
+  await signerShows(page, /Preserve 0.0800 BTC monthly and 0.2500 BTC emergency/);
+  await approveOnSigner(page, 'Approve phone rotation');
+  await expect(wallet.getByText('Vault rotation broadcast. Once it confirms, finish on your signer.')).toBeVisible();
+  await node('Mine confirmation');
+  await w('Finish on signer').click();
+  await approveOnSigner(page, 'Use the rotated vault');
+  await expect(signer.getByText('Signer paired with the rotated vault. The spending limits are preserved.')).toBeVisible();
+  await openVault(wallet);
+  await expect(wallet.getByText('₿0.0800 a month', { exact: true })).toBeVisible();
+  await expect(wallet.getByText('₿0.2500 in an emergency', { exact: true })).toBeVisible();
+  expect(await vaultAddress(wallet)).not.toBe(address);
+  // The restored wallet's bitcoin moves to the wallet this phone has now.
+  await openVaultPanel(wallet, 'Vault settings');
+  await w('Review recovered wallet funds').click();
+  await expect(wallet.getByText('Recover the old wallet balance', { exact: true })).toBeVisible();
+  await w('Confirm recovered wallet transfer').click();
+  await expect(wallet.getByText(/^Sent · [a-f0-9]{8}$/)).toBeVisible();
+  await node('Mine confirmation');
+  await closeVaultPanel(wallet); await w('Back to vault').click(); await wallet.getByRole('tab', { name: 'Wallet', exact: true }).click();
+  await expect(wallet.getByTestId('bitcoin-balance')).toHaveText(/^₿0\.00999/, { timeout: 60_000 });
+  await page.screenshot({ path: 'test-results/playground-keychain-recovery.png', fullPage: true });
+});
+
+test('a phone that started its own wallet recovers a vault with the lost phone’s saved key, without a backup file', async ({ page }) => {
+  const { wallet, w, approve } = await policyDevices(page, url, { monthly: '0.08', emergency: '0.25' });
+  await approve();
+  await newWalletPhone(page); await w('Create my wallet').click();
+  await recoverWithSigner(page);
+  await expect(wallet.getByText(/^If the lost phone’s wallet was saved to your iCloud Keychain/)).toBeVisible();
+  await w('Use the saved key').click();
+  await expect(wallet.getByText(/^Old key recovered: .*Rotation is still required/)).toBeVisible();
+  // It survives a reload, as a key recovered from a backup file does.
+  await page.reload();
+  await recoverWithSigner(page); await w('Check restored key').click();
+  await expect(wallet.getByText(/^Old key recovered: .*Rotation is still required/)).toBeVisible();
+  await w('Propose restored vault rotation').click();
+  await signerShows(page, 'Rotate the recovered vault');
+  await approveOnSigner(page, 'Approve phone rotation');
+  await expect(wallet.getByText('Vault rotation broadcast. Once it confirms, finish on your signer.')).toBeVisible();
 });
 
 test('a lost signer is restored from its own backup, so the vault never changes signer', async ({ page }) => {
@@ -393,7 +468,7 @@ test('without the phone or its cloud backup, the signer alone recovers after 13 
   const { wallet, signer, w, s, node, approve } = await policyDevices(page, url);
   await approve();
   // The new phone never loads the cloud backup: recovery here relies on the signer alone.
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click(); await w('Get started').click();
+  await newWalletPhone(page); await w('Create my wallet').click();
   await recoverWithSigner(page);
   await expect(wallet.getByLabel('Encrypted cloud backup JSON', { exact: true })).toHaveValue('');
   await expect(w('Request phone key recovery')).toBeDisabled();
@@ -422,6 +497,6 @@ test('without the phone or its cloud backup, the signer alone recovers after 13 
   await node('Mine confirmation'); await w('Check recovery timing').click();
   await expect(wallet.getByText('No confirmed vault outputs remain.', { exact: true })).toBeVisible();
   await w('Check restored key').click(); await expect(wallet.getByRole('alert')).toContainText('failed to read');
-  await closeVaultPanel(wallet); await wallet.getByRole('tab', { name: 'Wallet', exact: true }).click();
+  await closeVaultPanel(wallet); await w('Back to vault').click(); await wallet.getByRole('tab', { name: 'Wallet', exact: true }).click();
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText(`₿${amount}`, { timeout: 60_000 });
 });

@@ -181,7 +181,7 @@ function Device() {
     <AnzenApp key={`${network}:${role}`} transport={transport!} network={network} incoming={incoming} dismissIncoming={() => setIncoming(null)}
       cloudBackup={cloudBackup} saveBackup={backup => nativeFileExchange.saveBackup(role, backup)}
       deliver={nativeFileExchange.sendMessage} benchmark={role === 'wallet' ? benchmark : undefined}
-      tap={tap} signerKeepsNoBackup={Boolean(tap)} authenticate={authenticate} sheets={exchangeSheet}
+      tap={tap} signerKeepsNoBackup={Boolean(tap)} authenticate={authenticate} idleLockMs={60_000} sheets={exchangeSheet}
       deviceSettings={<DeviceSettings prefs={prefs} onChange={updatePrefs} ledgerAvailable={Boolean(ledgerCall)} trezorAvailable={Boolean(trezorCall)}
         onImport={() => { setExchange(true); setError(''); setFileNotice(''); }}/>} />
     {/* What a file import did, until dismissed. */}

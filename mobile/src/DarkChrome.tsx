@@ -4,7 +4,7 @@ import { Text } from './ui/Text';
 import Svg, { Circle, Defs, FeTurbulence, Filter, LinearGradient, Path, Pattern, RadialGradient, Rect, Stop } from 'react-native-svg';
 import { colors } from './theme';
 
-export type IconName = 'wallet' | 'vault' | 'vaultFine' | 'send' | 'receive' | 'refresh' | 'close' | 'settings' | 'chevron' | 'clock' | 'key' | 'phone' | 'copy' | 'scan' | 'face' | 'cloud' | 'lock';
+export type IconName = 'wallet' | 'vault' | 'vaultFine' | 'send' | 'receive' | 'refresh' | 'close' | 'settings' | 'chevron' | 'clock' | 'key' | 'phone' | 'copy' | 'scan' | 'face' | 'cloud' | 'lock' | 'eye' | 'globe' | 'gauge';
 // The app's glyphs. Stroke widths follow it: 2 for most icons, 2.2 for the send and
 // receive arrows on pills, finer strokes inside the wallet and vault marks.
 export function Icon({ name, size = 18, color = 'rgba(255,255,255,.68)', strokeWidth = 2 }: { name: IconName; size?: number; color?: string; strokeWidth?: number }) {
@@ -23,6 +23,9 @@ export function Icon({ name, size = 18, color = 'rgba(255,255,255,.68)', strokeW
     {name === 'phone' && <><Rect x="5" y="2" width="14" height="20" rx="3"/><Path d="M12 18h.01"/></>}
     {name === 'copy' && <><Rect x="9" y="9" width="11" height="11" rx="2.5"/><Path d="M5 15V6.5A2.5 2.5 0 0 1 7.5 4H15"/></>}
     {name === 'face' && <><Path d="M4 8V6.5A2.5 2.5 0 0 1 6.5 4H8M16 4h1.5A2.5 2.5 0 0 1 20 6.5V8M20 16v1.5a2.5 2.5 0 0 1-2.5 2.5H16M8 20H6.5A2.5 2.5 0 0 1 4 17.5V16"/><Path d="M9 9.5v1M15 9.5v1M12 9.5v3.5h-1M9.5 15.5a3.5 3.5 0 0 0 5 0"/></>}
+    {name === 'eye' && <><Path d="M2.5 12s3.5-6.5 9.5-6.5 9.5 6.5 9.5 6.5-3.5 6.5-9.5 6.5S2.5 12 2.5 12z"/><Circle cx="12" cy="12" r="2.8"/></>}
+    {name === 'globe' && <><Circle cx="12" cy="12" r="9"/><Path d="M3 12h18M12 3c3 3.2 3 14.8 0 18M12 3c-3 3.2-3 14.8 0 18"/></>}
+    {name === 'gauge' && <><Path d="M4.2 17a9 9 0 1 1 15.6 0"/><Path d="m12 13 3.6-4.2"/><Circle cx="12" cy="13.6" r="1.2"/></>}
     {name === 'lock' && <><Rect x="5" y="11" width="14" height="10" rx="2.5"/><Path d="M8 11V8a4 4 0 0 1 8 0v3"/></>}
     {name === 'cloud' && <Path d="M7.5 18.5h9.5a4 4 0 0 0 .6-7.95A5.5 5.5 0 0 0 7 9.6a4.5 4.5 0 0 0 .5 8.9z"/>}
     {name === 'scan' && <Path d="M4 8V6a2 2 0 0 1 2-2h2M16 4h2a2 2 0 0 1 2 2v2M20 16v2a2 2 0 0 1-2 2h-2M8 20H6a2 2 0 0 1-2-2v-2"/>}
@@ -30,24 +33,10 @@ export function Icon({ name, size = 18, color = 'rgba(255,255,255,.68)', strokeW
   </Svg>;
 }
 
-export function DarkBackground() {
-  // Clip the oversized glow here: overflowing decoration would otherwise widen the screen's
-  // scrollable area, and focusing a sheet's edge control would scroll the whole screen sideways.
-  return <View pointerEvents="none" style={[StyleSheet.absoluteFill, { overflow: 'hidden' }]}>
-    <Svg width={460} height={320} viewBox="0 0 460 320" style={{ position: 'absolute', top: -90, left: '50%', marginLeft: -230 }}>
-      <Defs><RadialGradient id="glow"><Stop offset="0" stopColor="white" stopOpacity={.045}/><Stop offset="0.72" stopColor="white" stopOpacity={0}/></RadialGradient></Defs>
-      <Rect width="460" height="320" fill="url(#glow)"/>
-    </Svg>
-    <View style={{ position: 'absolute', top: 70, left: '50%', marginLeft: -95, opacity: .05 }}>
-      <Svg width={190} height={190} viewBox="25 30 190 180"><Path d="M120 30 L215 210 L169 210 L120 117.2 L71 210 L25 210 Z" fill="white"/></Svg>
-    </View>
-  </View>;
-}
-
 // On a device, what scrolls up the screen fades out under the status bar and the buttons at the top,
 // instead of running into them. Only once something has scrolled: at rest the screen is untouched.
 // (The browser blurs the same strip, in DarkEffects.)
-export function TopFade({ height, solid, shown }: { height: number; solid: number; shown: boolean }) {
+export function TopFade({ height, solid, shown, strength = 1 }: { height: number; solid: number; shown: boolean; strength?: number }) {
   const opacity = useRef(new Animated.Value(0)).current;
   useEffect(() => {
     Animated.timing(opacity, { toValue: shown ? 1 : 0, duration: 160, useNativeDriver: true }).start();
@@ -55,8 +44,8 @@ export function TopFade({ height, solid, shown }: { height: number; solid: numbe
   return <Animated.View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height, zIndex: 6, opacity }}>
     <Svg width="100%" height={height} accessibilityElementsHidden>
       <Defs><LinearGradient id="top-fade" x1="0" y1="0" x2="0" y2="1">
-        <Stop offset="0" stopColor={colors.background} stopOpacity={1}/>
-        <Stop offset={solid / height} stopColor={colors.background} stopOpacity={.94}/>
+        <Stop offset="0" stopColor={colors.background} stopOpacity={strength}/>
+        <Stop offset={solid / height} stopColor={colors.background} stopOpacity={.94 * strength}/>
         <Stop offset="1" stopColor={colors.background} stopOpacity={0}/>
       </LinearGradient></Defs>
       <Rect width="100%" height={height} fill="url(#top-fade)"/>
@@ -64,19 +53,10 @@ export function TopFade({ height, solid, shown }: { height: number; solid: numbe
   </Animated.View>;
 }
 
-// The reference's browser-only finishing layers. Native keeps its OS status/safe area;
-// feTurbulence and CSS mask/backdrop filters are not supported by the native SVG renderer.
+// The browser's film grain. (What scrolls under the top bar is blurred there by ui/EdgeBar.web.)
 export function DarkEffects() {
   if (Platform.OS !== 'web') return null;
   return <>
-    <View pointerEvents="none" style={{ position: 'absolute', top: 0, left: 0, right: 0, height: 118, zIndex: 6 }}>
-      {[[2, 58, 90], [6, 35, 62], [12, 22, 48]].map(([blur, start, end]) => {
-        const mask = `linear-gradient(to bottom,#000 ${start}%,transparent ${end}%)`;
-        const effect: ViewStyle & React.CSSProperties = { position: 'absolute', top: 0, left: 0, right: 0, bottom: 0,
-          backdropFilter: `blur(${blur}px)`, WebkitBackdropFilter: `blur(${blur}px)`, maskImage: mask, WebkitMaskImage: mask };
-        return <View key={blur} style={effect}/>;
-      })}
-    </View>
     <View pointerEvents="none" style={[StyleSheet.absoluteFill, { zIndex: 60, opacity: .04 }]}>
       <Svg width="100%" height="100%" accessibilityElementsHidden>
         <Defs>

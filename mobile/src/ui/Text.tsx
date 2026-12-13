@@ -11,6 +11,7 @@ import {
   TextInputProps, TextProps, View,
 } from 'react-native';
 import { colors } from '../theme';
+import { touched } from './activity';
 
 const LARGEST = 1.3;
 const padsWithoutReturn = ['number-pad', 'decimal-pad', 'numeric', 'phone-pad'];
@@ -22,7 +23,7 @@ export function Text(props: TextProps & { ref?: React.Ref<NativeText> }) {
   return <NativeText maxFontSizeMultiplier={LARGEST} {...props}/>;
 }
 
-export function TextInput({ keyboardType, inputAccessoryViewID, ref, onFocus, ...props }: TextInputProps & { ref?: React.Ref<NativeTextInput> }) {
+export function TextInput({ keyboardType, inputAccessoryViewID, ref, onFocus, onChangeText, ...props }: TextInputProps & { ref?: React.Ref<NativeTextInput> }) {
   const needsDone = Platform.OS === 'ios' && !inputAccessoryViewID && (props.multiline || padsWithoutReturn.includes(keyboardType ?? ''));
   // Each input brings its own bar: iOS ties a bar to the inputs that exist when it appears,
   // so one shared bar would miss inputs shown later, or in a sheet.
@@ -36,7 +37,8 @@ export function TextInput({ keyboardType, inputAccessoryViewID, ref, onFocus, ..
   return <>
     <NativeTextInput ref={keep} maxFontSizeMultiplier={LARGEST} keyboardAppearance="dark" selectionColor={colors.mint}
       keyboardType={keyboardType} inputAccessoryViewID={inputAccessoryViewID ?? (needsDone ? bar : undefined)}
-      onFocus={event => { if (input.current) focused?.(input.current); onFocus?.(event); }} {...props}/>
+      onFocus={event => { if (input.current) focused?.(input.current); onFocus?.(event); }}
+      onChangeText={text => { touched(); onChangeText?.(text); }} {...props}/>
     {needsDone && <InputAccessoryView nativeID={bar}>
       <View style={{ flexDirection: 'row', justifyContent: 'flex-end', paddingHorizontal: 8, backgroundColor: 'rgba(40,40,46,.94)', borderTopWidth: .5, borderTopColor: colors.border }}>
         <Pressable accessibilityRole="button" accessibilityLabel="Done" onPress={Keyboard.dismiss} hitSlop={6}

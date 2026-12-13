@@ -1,6 +1,6 @@
 import { test, expect, BrowserContext, Page } from '@playwright/test';
 import fixtures from '../../test-vectors/chain-headers.json';
-import { closeVaultPanel, openVaultPanel, vaultAddress, setUpVault, recoverWithSigner, approveOnSigner, deviceId } from './helpers';
+import { closeVaultPanel, openVaultPanel, vaultAddress, setUpVault, recoverWithSigner, approveOnSigner, deviceId, newWalletPhone } from './helpers';
 import { WebSocketServer, WebSocket } from 'ws';
 import { once } from 'node:events';
 import { AddressInfo } from 'node:net';
@@ -14,6 +14,12 @@ async function indexer(context: BrowserContext, network: 'bitcoin' | 'signet', w
   await electrumIndexer(context, requests, { network, wrongChain });
   return requests;
 }
+
+// The dollar price shown beside amounts comes from a public index. Tests answer for it, so they
+// neither depend on it nor call it.
+test.beforeEach(async ({ context }) => {
+  await context.route('https://mempool.space/api/v1/prices', route => route.fulfill({ json: { USD: 100_000 } }));
+});
 
 const socketServers: WebSocketServer[] = [];
 test.afterEach(async () => {
@@ -97,7 +103,7 @@ async function pair(page: Page, url: string) {
   const wallet = page.getByTestId('device-wallet'), signer = page.getByTestId('device-signer');
   const w = (name: string) => wallet.getByRole('button', { name, exact: true });
   const s = (name: string) => signer.getByRole('button', { name, exact: true });
-  await w('Get started').click(); await setUpVault(page, wallet);
+  await w('Create my wallet').click(); await setUpVault(page, wallet);
   await expect(wallet.getByTestId('device-screen')).toHaveAttribute('data-vault-height', '1');
   return { wallet, signer, w, s };
 }
@@ -118,7 +124,7 @@ test('static Mutinynet pairs, syncs, exports a local backup and restores a repla
   await page.reload();
   await page.getByRole('button', { name: 'Refresh cloud backups', exact: true }).click();
   await expect(page.getByRole('button', { name: /^Load backup / })).toHaveCount(1);
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click(); await w('Get started').click();
+  await newWalletPhone(page); await w('Create my wallet').click();
   await recoverWithSigner(page);
   await page.getByRole('button', { name: /^Load backup / }).click();
   await w('Request phone key recovery').click(); await approveOnSigner(page, 'Approve phone recovery');
@@ -135,7 +141,7 @@ test('mainnet asks once, then reopens where it left off, never a localhost backe
   expect(queries).toEqual([]);
   await page.getByRole('button', { name: 'Mainnet', exact: true }).click();
   const wallet = page.getByTestId('device-wallet');
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0000', { timeout: 60_000 });
   await wallet.getByRole('button', { name: '↓ Receive', exact: true }).click();
   await expect(wallet.getByText(/^bc1p/)).toBeVisible();
@@ -159,7 +165,7 @@ test('recovery phrases show and import before vault setup, and descriptors expor
   await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click();
   const wallet = page.getByTestId('device-wallet'), signer = page.getByTestId('device-signer');
   const words = (device: typeof wallet) => device.getByTestId('recovery-phrase-words').innerText().then(text => text.split(/\s+/).filter(word => /^[a-z]+$/.test(word)));
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   await wallet.getByRole('button', { name: 'Settings', exact: true }).click();
   await wallet.getByRole('button', { name: 'Show recovery phrase', exact: true }).click();
   const generated = await words(wallet);
@@ -203,10 +209,70 @@ test('recovery phrases show and import before vault setup, and descriptors expor
   expect(external).toEqual([]);
 });
 
+test('a new phone restores the wallet the first one saved, and with the same signer the same vault', async ({ page, context, baseURL }) => {
+  const external = noBackend(context); await indexer(context, 'signet');
+  await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click();
+  const wallet = page.getByTestId('device-wallet');
+  const w = (name: string) => wallet.getByRole('button', { name, exact: true });
+  const words = () => wallet.getByTestId('recovery-phrase-words').innerText().then(text => text.split(/\s+/).filter(word => /^[a-z]+$/.test(word)));
+  await w('Create my wallet').click();
+  // The first phone says where its keys are saved, and has no other wallet to be offered.
+  await w('Settings').click();
+  await expect(wallet.getByTestId('key-backup')).toContainText('Saved to iCloud Keychain');
+  await w('Show recovery phrase').click();
+  const original = await words();
+  expect(original).toHaveLength(24);
+  await w('Restore a saved wallet').click();
+  await expect(wallet.getByText('No other saved wallets found.', { exact: true })).toBeVisible();
+  await w('Back to wallet').click();
+  await setUpVault(page, wallet);
+  const address = await vaultAddress(wallet);
+  // A new phone is offered it before making a wallet of its own, and restores the same keys.
+  await newWalletPhone(page, true);
+  await expect(wallet.getByText('Wallet restored.', { exact: true })).toBeVisible();
+  await w('Settings').click();
+  await expect(wallet.getByTestId('key-backup')).toContainText('Saved to iCloud Keychain');
+  await w('Show recovery phrase').click();
+  expect(await words()).toEqual(original);
+  await w('Back to wallet').click();
+  // Those keys with the same signer are the same vault.
+  await setUpVault(page, wallet);
+  expect(await vaultAddress(wallet)).toBe(address);
+  // A phone that starts a wallet of its own instead is not asked again when it reopens.
+  await newWalletPhone(page);
+  await w('Create my wallet').click();
+  await page.reload();
+  await expect(w('↓ Receive')).toBeVisible();
+  await expect(wallet.getByText('A saved wallet was found', { exact: true })).toHaveCount(0);
+  expect(external).toEqual([]);
+});
+
+test('left untouched, the app asks for its owner again and covers the wallet while it does', async ({ page, context, baseURL }) => {
+  noBackend(context); await indexer(context, 'signet');
+  // `#idle` sets how long, in seconds; a device uses a minute.
+  await page.goto(`${origin(baseURL)}/#idle=3`); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click();
+  const wallet = page.getByTestId('device-wallet'), screen = wallet.getByTestId('device-screen');
+  const w = (name: string) => wallet.getByRole('button', { name, exact: true });
+  await w('Create my wallet').click();
+  await expect(w('↓ Receive')).toBeVisible();
+  // Using it keeps it open: a touch every second for longer than the limit.
+  for (let touch = 0; touch < 5; touch++) { await page.waitForTimeout(1_000); await wallet.getByTestId('bitcoin-balance').click(); }
+  await expect(screen).toHaveAttribute('data-locked', '');
+  await expect(w('↓ Receive')).toBeVisible();
+  // A sheet left open is covered too, and is back as it was once the owner is confirmed.
+  await w('↓ Receive').click();
+  await expect(wallet.getByTestId('wallet-address')).toBeVisible();
+  await expect(screen).toHaveAttribute('data-locked', 'true', { timeout: 10_000 });
+  await expect(wallet.getByTestId('wallet-address')).toHaveCount(0);
+  await expect(wallet.getByLabel('Face ID')).toBeVisible();
+  await expect(screen).toHaveAttribute('data-locked', '', { timeout: 10_000 });
+  await expect(wallet.getByTestId('wallet-address')).toBeVisible();
+});
+
 test('Mutinynet rejects an indexer with the shared signet genesis but a different chain', async ({ page, context, baseURL }) => {
   const backend = noBackend(context), queries = await indexer(context, 'signet', true);
   await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click(); const wallet = page.getByTestId('device-wallet');
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   await expect(wallet.getByTestId('sync-status')).toContainText('not on Mutinynet');
   expect(queries.every(path => path.startsWith('/block-height/'))).toBe(true);
   expect(backend).toEqual([]);
@@ -217,7 +283,7 @@ test('offline indexer failure is visible and retry does not fall back to a backe
   const availability = { offline: true };
   const failed = await electrumIndexer(context, [], availability);
   await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click(); const wallet = page.getByTestId('device-wallet');
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   await expect(wallet.getByTestId('sync-status')).toContainText('All 2 Mutinynet Electrum servers failed');
   expect(new Set(failed).size).toBe(2);
   availability.offline = false;
@@ -235,18 +301,19 @@ test('mainnet syncs only over its Electrum WebSocket server', async ({ page, con
   await page.goto(`${origin(baseURL)}/#network=bitcoin`);
   await page.getByRole('button', { name: 'Mainnet', exact: true }).click();
   const wallet = page.getByTestId('device-wallet');
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   await expect.poll(() => queries.filter(path => path.startsWith('/scripthash/')).length, { timeout: 180_000 }).toBeGreaterThanOrEqual(200);
   await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0000');
   expect(new Set(connections)).toEqual(new Set(['wss://electrum.lu.ke']));
-  expect(http.filter(url => !url.includes('fonts.'))).toEqual([]);
+  // The one request beyond Electrum: the dollar price, which carries nothing about the wallet.
+  expect(new Set(http.filter(url => !url.includes('fonts.')))).toEqual(new Set(['https://mempool.space/api/v1/prices']));
   expect(backend).toEqual([]);
 });
 
 test('an Electrum notification refreshes the wallet without pressing sync', async ({ page, context, baseURL }) => {
   const queries: string[] = [], connections = await electrumIndexer(context, queries);
   await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click(); const wallet = page.getByTestId('device-wallet');
-  await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+  await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
   // Opening the wallet syncs once by itself, and the watcher subscribes to its scripts.
   await expect.poll(() => queries.filter(path => path.startsWith('/scripthash/')).length, { timeout: 180_000 }).toBeGreaterThanOrEqual(200);
   await expect.poll(() => connections.subscribed.length).toBeGreaterThan(0);
@@ -267,7 +334,7 @@ for (const failure of ['disconnect', 'stall'] as const) {
     const connections = await electrumIndexer(context, queries, { failFirstHistory: failure === 'disconnect', silentFirst: failure === 'stall' });
     await page.goto(origin(baseURL)); await page.getByRole('button', { name: 'Mutinynet', exact: true }).click();
     const wallet = page.getByTestId('device-wallet');
-    await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+    await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
     // The wallet's first sync runs by itself: it fails over to the other server and discovers.
     await expect.poll(() => queries.filter(path => path.startsWith('/scripthash/')).length, { timeout: 60_000 }).toBeGreaterThanOrEqual(200);
     await expect(wallet.getByTestId('sync-status')).toHaveCount(0);
@@ -345,7 +412,7 @@ for (const [network, server] of [['signet', 0], ['signet', 1], ['bitcoin', 0]] a
     await page.getByRole('button', { name: network === 'bitcoin' ? 'Mainnet' : 'Mutinynet', exact: true }).click();
     const wallet = page.getByTestId('device-wallet');
     const start = Date.now();
-    await wallet.getByRole('button', { name: 'Get started', exact: true }).click();
+    await wallet.getByRole('button', { name: 'Create my wallet', exact: true }).click();
     await expect(wallet.getByTestId('bitcoin-balance')).toHaveText('₿0.0000', { timeout: 180_000 });
     await expect(wallet.getByTestId('sync-status')).toHaveCount(0);
     await expect(wallet.getByRole('alert')).toHaveCount(0);

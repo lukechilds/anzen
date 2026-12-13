@@ -1,9 +1,11 @@
 import React, { useRef } from 'react';
 import { Pressable, View } from 'react-native';
 import { Text, TextInput } from './ui/Text';
-import { MenuRow, OptionCard } from './DarkSurfaces';
+import { MenuRow } from './DarkSurfaces';
+import { Section } from './Home';
 import { colors, fonts, formatBtc, glass, styles as s } from './theme';
 import { JsonObject } from './transport';
+import { useAmounts } from './price';
 
 // Navigation only. Rust remains responsible for proposal validation, eligibility, fees,
 // signature checks and broadcast. No amounts or timelocks are constructed in this UI.
@@ -13,27 +15,21 @@ export function VaultSettings({ vault, go, backup, reviewRecovered, disabled, no
   // The signer cannot protect a recovery backup, so there is none to make.
   noBackup?: boolean; children?: React.ReactNode;
 }) {
-  return <View style={{ marginTop: 14 }}>
-    <MenuRow title="Spending policy" subtitle="Monthly allowance and emergency access" onPress={() => go('policy')}/>
-    {noBackup && !vault.recovery_backup_stored
-      ? <MenuRow title="Recovery backup" subtitle="Your hardware signer can’t protect one yet. Keep this phone’s recovery phrase." value="None" onPress={() => {}} disabled/>
-      : <MenuRow title="Recovery backup" subtitle={vault.recovery_backup_stored ? 'Encrypted and saved for you' : 'Approve with your signer'} value={vault.recovery_backup_stored ? 'Saved' : 'Not set'} onPress={backup} disabled={disabled}/>}
-    <MenuRow title="Lost a device?" subtitle="What to do if your phone or signer goes missing" onPress={() => go('lost')}/>
-    {vault.recovered_wallet_available && <MenuRow title="Review recovered wallet funds" subtitle="Move the old phone’s everyday balance" onPress={reviewRecovered} disabled={disabled}/>}
-    <MenuRow title="Saved messages" subtitle="Resend a request as a file" onPress={() => go('saved-messages')}/>
-    {children}
-    <Text style={[s.footnote, { marginTop: 28, marginBottom: 6 }]}>{vault.config.network} · block {vault.chain_height.toLocaleString('en-US')}</Text>
-  </View>;
-}
-
-export function WithdrawalOptions({ go, vault }: { go: (page: string) => void; vault: JsonObject }) {
-  const schedule = vault.schedule;
-  return <View style={{ gap: 10, marginTop: 22, marginHorizontal: 6, marginBottom: 4 }}>
-    {!!schedule?.entries.length && <OptionCard title="Monthly allowance" value={`Up to ₿${formatBtc(vault.config.monthly_limit_sats)} a month`} detail="Phone only · your spending policy" icon="wallet" onPress={() => go('monthly')}/>}
-    {schedule?.emergency_access && <OptionCard title="Emergency access" value={`Up to ₿${formatBtc(vault.config.emergency_access_limit_sats)}`} detail="Phone only · one-week delay" icon="phone" onPress={() => go('emergency')}/>}
-    <OptionCard title="Move all vault funds" value="Any amount" detail="Immediately · phone + signer" icon="key" onPress={() => go('sweep')}/>
-    {!schedule && <Text style={[s.tiny, { textAlign: 'center', marginTop: 12 }]}>Approve a policy with your signer to enable phone-only withdrawals.</Text>}
-  </View>;
+  return <>
+    <Section title="Vault">
+      <MenuRow disc="vault" title="Spending policy" subtitle="Monthly allowance and emergency access" onPress={() => go('policy')}/>
+      {noBackup && !vault.recovery_backup_stored
+        ? <MenuRow disc="cloud" title="Recovery backup" subtitle="Your hardware signer can’t protect one yet. Keep this phone’s recovery phrase." value="None" onPress={() => {}} disabled/>
+        : <MenuRow disc="cloud" title="Recovery backup" subtitle={vault.recovery_backup_stored ? 'Encrypted and saved for you' : 'Approve with your signer'} value={vault.recovery_backup_stored ? 'Saved' : 'Not set'} onPress={backup} disabled={disabled}/>}
+      <MenuRow disc="copy" title="Saved messages" subtitle="Resend a request as a file" onPress={() => go('saved-messages')}/>
+    </Section>
+    <Section title="Recovery">
+      <MenuRow disc="phone" title="Lost a device?" subtitle="What to do if your phone or signer goes missing" onPress={() => go('lost')}/>
+      {vault.recovered_wallet_available && <MenuRow disc="wallet" title="Review recovered wallet funds" subtitle="Move the old phone’s everyday balance" onPress={reviewRecovered} disabled={disabled}/>}
+    </Section>
+    <Section title="Watch-only">{children}</Section>
+    <Text style={[s.footnote, { marginTop: 28 }]}>{vault.config.network} · block {vault.chain_height.toLocaleString('en-US')}</Text>
+  </>;
 }
 
 const toSats = (text: string) => /^\d*\.?\d{0,8}$/.test(text.trim()) && text.trim() !== '.' ? Math.round(Number(text.trim() || '0') * 100_000_000) : NaN;
@@ -67,7 +63,7 @@ export function PolicyEditor({ vault, monthly, setMonthly, emergency, setEmergen
   vault: JsonObject; monthly: string; setMonthly: (value: string) => void; emergency: string; setEmergency: (value: string) => void;
   disabled: boolean; onPropose: () => void; onRenew: () => void;
 }) {
-  const balance = vault.balance_sats, perMonth = toSats(monthly), reserve = toSats(emergency);
+  const balance = vault.balance_sats, perMonth = toSats(monthly), reserve = toSats(emergency), amount = useAmounts(), usd = amount.unit === 'usd' ? () => '' : amount.other;
   // An estimate, for the warning below; the signer shows the count Rust works out. Each month
   // also carries a small fee and the policy keeps a little back, so a balance that divides
   // exactly funds one month fewer than plain division says. Allowing for that keeps the phone
@@ -78,12 +74,12 @@ export function PolicyEditor({ vault, monthly, setMonthly, emergency, setEmergen
   return <View style={{ marginTop: 22 }}>
     <Text style={[s.tiny, { textAlign: 'center' }]}>Monthly allowance</Text>
     <Amount label="Monthly allowance in BTC" value={monthly} onChange={setMonthly} size={36}/>
-    <Text style={[s.tiny, { textAlign: 'center', color: colors.quiet, marginTop: 4 }]}>{perMonth >= 0 ? `a month to your wallet · ₿${formatBtc(perMonth * 12)} a year` : 'Enter an amount in bitcoin'}</Text>
+    <Text style={[s.tiny, { textAlign: 'center', color: colors.quiet, marginTop: 4 }]}>{perMonth >= 0 ? `${usd(perMonth) ? `${usd(perMonth)} ` : ''}a month to your wallet · ${amount.main(perMonth * 12)} a year` : 'Enter an amount in bitcoin'}</Text>
     {balance > 0 && <Chips options={[share(.02), share(.04), share(.08)]} value={monthly} onChange={setMonthly}/>}
     <View style={s.separator}/>
     <Text style={[s.tiny, { textAlign: 'center' }]}>Emergency access</Text>
     <Amount label="Emergency access in BTC" value={emergency} onChange={setEmergency} size={24}/>
-    <Text style={[s.tiny, { textAlign: 'center', color: colors.quiet, marginTop: 4 }]}>{reserve > 0 ? 'Phone only, after a one-week delay' : 'Off'}</Text>
+    <Text style={[s.tiny, { textAlign: 'center', color: colors.quiet, marginTop: 4 }]}>{reserve > 0 ? `${usd(reserve) ? `${usd(reserve)} · ` : ''}Phone only, after a one-week delay` : 'Off'}</Text>
     {balance > 0 && <Chips options={[{ label: 'Off', value: '0' }, share(.1), share(.25)]} value={emergency} onChange={setEmergency}/>}
     {perMonth > 0 && months < 12 && <Text style={[s.errorText, { textAlign: 'center', marginTop: 16 }]}>Your vault covers about {months} of 12 months at this amount.</Text>}
     <View style={{ alignItems: 'center', gap: 10, marginTop: 26 }}>

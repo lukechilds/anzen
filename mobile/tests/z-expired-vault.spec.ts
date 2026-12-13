@@ -1,5 +1,5 @@
 import { test, expect, type Locator } from '@playwright/test';
-import { policyDevices, openVaultPanel, openSignerRecovery, setUpVault, approveOnSigner, signerShows, useDevice, deviceId } from './helpers';
+import { policyDevices, openVaultPanel, openSignerRecovery, setUpVault, approveOnSigner, signerShows, useDevice, deviceId, newWalletPhone } from './helpers';
 import { startTestHost } from './host';
 
 // Run after the ordinary wallet cases: these tests move the chain clock more than a year ahead.
@@ -39,9 +39,9 @@ test('losing both devices and the signer’s own backup leaves the savings locke
   await approve();
   await openVaultPanel(wallet, 'Vault settings'); await w('Recovery backup').click(); await approveOnSigner(page, 'Approve recovery backup'); await expect(wallet.getByText('Recovery backup saved.')).toBeVisible();
   const originalSigner = await deviceId(page, 'signer');
-  await page.getByRole('button', { name: 'New wallet phone', exact: true }).click();
+  await newWalletPhone(page);
   await page.getByRole('button', { name: 'New signer device', exact: true }).click();
-  await w('Get started').click(); await setUpVault(page, wallet);
+  await w('Create my wallet').click(); await setUpVault(page, wallet);
   const freshSigner = await deviceId(page, 'signer');
   // Public vault details are assumed known; the original signer shares only those, then is gone.
   await useDevice(page, 'signer', originalSigner);
