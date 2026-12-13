@@ -5,7 +5,8 @@ use alloc::{string::String, vec::Vec};
 use bech32::{Fe32, Hrp, segwit};
 use serde::{Deserialize, Serialize};
 
-/// The networks Anzen supports. Mutinynet uses signet address encoding.
+/// The networks Anzen supports. Mutinynet and SHRINCSnet use signet address encoding. SHRINCSnet
+/// is the test network with Pay-to-Merkle-Root outputs and SHRINCS signatures.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "lowercase")]
 pub enum Network {
@@ -13,6 +14,7 @@ pub enum Network {
     Mainnet,
     Mutinynet,
     Regtest,
+    Shrincsnet,
 }
 
 impl Network {
@@ -21,6 +23,7 @@ impl Network {
             Self::Mainnet => "mainnet",
             Self::Mutinynet => "mutinynet",
             Self::Regtest => "regtest",
+            Self::Shrincsnet => "shrincsnet",
         }
     }
 
@@ -29,6 +32,7 @@ impl Network {
             "mainnet" | "bitcoin" => Ok(Self::Mainnet),
             "mutinynet" => Ok(Self::Mutinynet),
             "regtest" => Ok(Self::Regtest),
+            "shrincsnet" => Ok(Self::Shrincsnet),
             _ => Err(Error::WrongNetwork),
         }
     }
@@ -36,7 +40,7 @@ impl Network {
     fn hrp(self) -> Hrp {
         match self {
             Self::Mainnet => bech32::hrp::BC,
-            Self::Mutinynet => bech32::hrp::TB,
+            Self::Mutinynet | Self::Shrincsnet => bech32::hrp::TB,
             Self::Regtest => bech32::hrp::BCRT,
         }
     }
@@ -44,7 +48,7 @@ impl Network {
     fn base58_prefixes(self) -> (u8, u8) {
         match self {
             Self::Mainnet => (0x00, 0x05),
-            Self::Mutinynet | Self::Regtest => (0x6f, 0xc4),
+            Self::Mutinynet | Self::Regtest | Self::Shrincsnet => (0x6f, 0xc4),
         }
     }
 }

@@ -381,7 +381,11 @@ impl SignerApplication {
         }
         let hww = self.keys()?;
         let state = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww)).pair(
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .pair(
                 protocol::config_network(config)?,
                 protocol::vault_keys(config)?.phone,
                 config.recovery_locktime,
@@ -394,11 +398,11 @@ impl SignerApplication {
         let (config, state) = self.paired_state()?;
         let hww = self.keys()?;
         let review = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww)).review_policy(
-                &state,
-                request,
-                Some(now()),
-            ),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .review_policy(&state, request, Some(now())),
         )?;
         let pending = PendingPolicy {
             state,
@@ -443,11 +447,11 @@ impl SignerApplication {
         }
         let hww = self.keys()?;
         let (approval, next) = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww)).approve_policy(
-                &state,
-                &pending.request,
-                Some(now()),
-            ),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .approve_policy(&state, &pending.request, Some(now())),
         )?;
         // Public signed evidence is retained independently of the phone. An offline signer
         // cannot tell whether the phone subsequently activated it; never call it active state.
@@ -476,8 +480,11 @@ impl SignerApplication {
         let (config, state) = self.paired_state()?;
         let hww = self.keys()?;
         let review = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww))
-                .review_sweep(&state, request),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .review_sweep(&state, request),
         )?;
         let pending = PendingSweep {
             state,
@@ -504,8 +511,11 @@ impl SignerApplication {
         }
         let hww = self.keys()?;
         protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww))
-                .approve_sweep(&state, &pending.request),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .approve_sweep(&state, &pending.request),
         )
     }
 

@@ -5,6 +5,7 @@ use crate::{
     consts::FEE_RATE_SAT_VB,
     crypto::{Crypto, double_sha256},
     hex,
+    script::Scheme,
 };
 use alloc::{format, string::String, vec::Vec};
 use core::{fmt, str::FromStr};
@@ -203,20 +204,33 @@ impl Transaction {
             + 4
     }
 
-    /// Virtual size once every input carries the witness for its spend path.
+    /// Virtual size once every input carries a Taproot vault's witness for its spend path.
     pub fn estimated_vsize(&self, spends: &[SpendPath]) -> Result<u64> {
+        self.estimated_vsize_for(Scheme::Taproot, spends)
+    }
+
+    /// Virtual size once every input carries the witness for its spend path.
+    pub fn estimated_vsize_for(&self, scheme: Scheme, spends: &[SpendPath]) -> Result<u64> {
         if spends.len() != self.input.len() {
             return Err(Error::PrevoutCountMismatch);
         }
         // Weight = 3 × base size + total size; the SegWit marker and flag add two bytes.
-        let witness: usize = spends.iter().map(|spend| spend.witness_size()).sum();
+        let witness: usize = spends
+            .iter()
+            .map(|spend| spend.witness_size_for(scheme))
+            .sum();
         let weight = self.base_size() * 4 + 2 + witness;
         Ok(weight.div_ceil(4) as u64)
     }
 
-    /// Fee at the fixed protocol fee rate.
+    /// A Taproot vault's fee at the fixed protocol fee rate.
     pub fn fixed_fee(&self, spends: &[SpendPath]) -> Result<u64> {
-        self.estimated_vsize(spends)?
+        self.fixed_fee_for(Scheme::Taproot, spends)
+    }
+
+    /// Fee at the fixed protocol fee rate.
+    pub fn fixed_fee_for(&self, scheme: Scheme, spends: &[SpendPath]) -> Result<u64> {
+        self.estimated_vsize_for(scheme, spends)?
             .checked_mul(FEE_RATE_SAT_VB)
             .ok_or(Error::AmountOverflow)
     }
@@ -228,7 +242,8 @@ impl Transaction {
     }
 }
 
-/// How a Taproot input will be satisfied.
+/// How a vault or connector input will be satisfied. The comments describe a Taproot vault; a
+/// SHRINCS vault has a leaf for each path, see [`crate::script`].
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum SpendPath {
@@ -243,17 +258,41 @@ pub enum SpendPath {
 }
 
 impl SpendPath {
-    /// Serialized witness stack size, including its item count.
+    /// Serialized witness stack size of a Taproot vault's input, including its item count.
     pub fn witness_size(self) -> usize {
+        self.witness_size_for(Scheme::Taproot)
+    }
+
+    /// Serialized witness stack size, including its item count.
+    pub fn witness_size_for(self, scheme: Scheme) -> usize {
+        use crate::script::{
+            P2MR_CONTROL_BLOCK_LEN, RECOVERY_SCRIPT_LEN, SHRINCS_JOINT_SCRIPT_LEN,
+            SHRINCS_RECOVERY_SCRIPT_LEN, SHRINCS_SIGNATURE_LEN, SHRINCS_SINGLE_KEY_SCRIPT_LEN,
+        };
         let item = |len: usize| compact_size_len(len as u64) + len;
         let control_block = |depth: usize| 33 + 32 * depth;
-        match self {
-            Self::Cooperative => 1 + item(64),
-            Self::HwwRecovery => {
-                1 + item(64) + item(crate::script::RECOVERY_SCRIPT_LEN) + item(control_block(0))
+        match scheme {
+            Scheme::Taproot => match self {
+                Self::Cooperative => 1 + item(64),
+                Self::HwwRecovery => {
+                    1 + item(64) + item(RECOVERY_SCRIPT_LEN) + item(control_block(0))
+                }
+                Self::ControllerPhone => 1 + item(64),
+                Self::ControllerHww => 1 + item(64) + item(34) + item(control_block(0)),
+            },
+            // Every SHRINCS signature is the same size and ends with its hash type. Every spend
+            // reveals a leaf and the hash of the tree's other leaf.
+            Scheme::Shrincs => {
+                let signature = item(SHRINCS_SIGNATURE_LEN + 1);
+                let reveal = |script: usize| item(script) + item(P2MR_CONTROL_BLOCK_LEN);
+                match self {
+                    Self::Cooperative => 1 + 2 * signature + reveal(SHRINCS_JOINT_SCRIPT_LEN),
+                    Self::HwwRecovery => 1 + signature + reveal(SHRINCS_RECOVERY_SCRIPT_LEN),
+                    Self::ControllerPhone | Self::ControllerHww => {
+                        1 + signature + reveal(SHRINCS_SINGLE_KEY_SCRIPT_LEN)
+                    }
+                }
             }
-            Self::ControllerPhone => 1 + item(64),
-            Self::ControllerHww => 1 + item(64) + item(34) + item(control_block(0)),
         }
     }
 

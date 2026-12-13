@@ -81,6 +81,23 @@ Presigned transactions are convenience permissions, not custody. Losing them can
 
 For a concrete byte-level example of this graph—including txids, outpoints, locktimes, sequences, values, addresses, and scripts—see the checked-in [vault output test vector](test-vectors/vault-output-graph.json).
 
+## SHRINCSnet: the same vault with post-quantum keys
+
+[SHRINCSnet](https://shrincsnet.com) is a signet with Pay-to-Merkle-Root outputs and SHRINCS hash-based signatures. On it (`--network shrincsnet`) the vault keeps its two paths and every policy transaction, with SHRINCS keys in place of Taproot's:
+
+```text
+mr(
+  and_v(v:pk(shrincs:phone),pk(shrincs:hww)),
+  and_v(v:after(T),and_v(v:older(4259839),pk(shrincs:hww)))
+)
+```
+
+A Pay-to-Merkle-Root output has no key path, and SHRINCS signatures cannot be aggregated, so the joint path is a leaf that checks one signature from each device. Connectors are `mr(pk(shrincs:phone),pk(shrincs:hww))`: one leaf for each device. The signer returns its own signatures with its approval, and the phone adds its own; there are no nonces to exchange. The phone's hot wallet stays an ordinary Taproot wallet, and the devices still identify each other by their secp256k1 keys.
+
+A SHRINCS key signs 1,024 times, and a state number used twice lets anyone forge. Each device derives its key from its recovery phrase, and records the state it gives a message in `shrincs/<key>.json` before it signs: the same message gets the same state again, and a key whose record is missing refuses to sign. An annual policy uses about fifteen states on each device.
+
+This is the simulated devices only. The Ledger and Trezor apps and the mobile app refuse SHRINCS vaults, a phone restored from its backup cannot sign with its old SHRINCS key (it has no record of what that key signed), and vanity addresses are not supported.
+
 ## Use the CLI manually
 
 Start the regtest node and define an `anzen` shell helper:

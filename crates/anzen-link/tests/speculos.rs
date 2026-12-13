@@ -161,8 +161,8 @@ async fn the_ledger_app_pairs_and_remembers_its_vault() {
     assert_eq!(
         state.keys,
         VaultKeys {
-            phone: pair.phone,
-            hww: identity,
+            phone: pair.phone.into(),
+            hww: identity.into(),
             recovery_locktime: 1_234_567_890
         }
     );
@@ -198,14 +198,14 @@ async fn the_ledger_app_reviews_and_signs_a_full_policy() {
         .unwrap();
     let phone = phone();
     let keys = VaultKeys {
-        phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-        hww: signer.identity(NETWORK).await.unwrap(),
+        phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+        hww: signer.identity(NETWORK).await.unwrap().into(),
         recovery_locktime: 1_234_567_890,
     };
     signer
         .pair(&Pair {
             network: NETWORK,
-            phone: keys.phone,
+            phone: *keys.phone.secp().unwrap(),
             recovery_locktime: keys.recovery_locktime,
         })
         .await
@@ -257,14 +257,14 @@ async fn paired() -> (HardwareSigner<Speculos>, Keypair, VaultKeys) {
         .unwrap();
     let phone = phone();
     let keys = VaultKeys {
-        phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-        hww: signer.identity(NETWORK).await.unwrap(),
+        phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+        hww: signer.identity(NETWORK).await.unwrap().into(),
         recovery_locktime: 1_234_567_890,
     };
     signer
         .pair(&Pair {
             network: NETWORK,
-            phone: keys.phone,
+            phone: *keys.phone.secp().unwrap(),
             recovery_locktime: keys.recovery_locktime,
         })
         .await
@@ -356,7 +356,7 @@ async fn the_ledger_app_signs_sweeps_and_its_own_actions_and_honours_a_rejection
     );
 
     // The signer's own actions: plain BIP340 signatures through its leaves.
-    let hww = XOnlyPublicKey::from_slice(&keys.hww.0).unwrap();
+    let hww = XOnlyPublicKey::from_slice(keys.hww.as_bytes()).unwrap();
     for (action, title, leaf, inputs) in [
         (
             OfflineAction::HwwRecovery,

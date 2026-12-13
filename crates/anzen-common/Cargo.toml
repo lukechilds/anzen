@@ -9,6 +9,7 @@ license.workspace = true
 [dependencies]
 anyhow.workspace = true
 anzen-protocol = { workspace = true, features = ["software"] }
+anzen-shrincs.workspace = true
 anzen-storage.workspace = true
 bip39 = { workspace = true, features = ["rand"] }
 bitcoin.workspace = true

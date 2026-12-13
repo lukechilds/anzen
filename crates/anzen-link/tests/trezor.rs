@@ -178,13 +178,13 @@ async fn paired() -> (Signer, Carried, Keypair, VaultKeys) {
     let (mut signer, carried) = signer().await;
     let phone = phone();
     let keys = VaultKeys {
-        phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-        hww: unasked(signer.identity(NETWORK)).await.unwrap(),
+        phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+        hww: unasked(signer.identity(NETWORK)).await.unwrap().into(),
         recovery_locktime: 1_234_567_890,
     };
     let pair = Pair {
         network: NETWORK,
-        phone: keys.phone,
+        phone: *keys.phone.secp().unwrap(),
         recovery_locktime: keys.recovery_locktime,
     };
     let (paired, _) = tokio::join!(signer.pair(&pair), approve("Set up vault"));
@@ -227,8 +227,8 @@ async fn the_trezor_app_derives_the_vault_key_and_sets_up_a_vault() {
         recovery_locktime: 1_234_567_890,
     };
     let keys = VaultKeys {
-        phone: pair.phone,
-        hww: identity,
+        phone: pair.phone.into(),
+        hww: identity.into(),
         recovery_locktime: 1_234_567_890,
     };
     // Nothing is set up until the person says so on the Trezor.
@@ -271,7 +271,7 @@ async fn the_trezor_app_derives_the_vault_key_and_sets_up_a_vault() {
     paired.unwrap();
     assert_eq!(
         signer.state(NETWORK).unwrap().unwrap().keys.phone,
-        other.phone
+        other.phone.into()
     );
 
     // A key that is not on the curve is no vault at all, and asks nothing.
@@ -445,7 +445,7 @@ async fn the_trezor_app_signs_sweeps_and_its_own_actions_and_honours_a_rejection
     assert_eq!(carried.get(Slot::Vault), before);
 
     // The signer's own actions: plain BIP340 signatures through its leaves.
-    let hww = XOnlyPublicKey::from_slice(&keys.hww.0).unwrap();
+    let hww = XOnlyPublicKey::from_slice(keys.hww.as_bytes()).unwrap();
     for (action, title, leaf, inputs) in [
         (
             OfflineAction::HwwRecovery,
@@ -618,7 +618,7 @@ async fn the_trezor_app_rotates_to_a_new_phone_key_once_the_person_adopts_it() {
     let previous = first.build(&mut crypto).unwrap().1;
     let new_phone = Keypair::from_seckey_slice(&Secp256k1::new(), &[0x44; 32]).unwrap();
     let new_keys = VaultKeys {
-        phone: XOnlyKey(new_phone.x_only_public_key().0.serialize()),
+        phone: XOnlyKey(new_phone.x_only_public_key().0.serialize()).into(),
         hww: keys.hww,
         recovery_locktime: keys.recovery_locktime,
     };
@@ -781,8 +781,8 @@ async fn the_trezor_answers_the_apps_own_messages() {
     let identity: PublicDeviceFile = serde_json::from_value(identity.body).unwrap();
     identity.validate_kind("hww-public-key").unwrap();
     let keys = VaultKeys {
-        phone: XOnlyKey(phone_key.serialize()),
-        hww: XOnlyKey::from_hex(&identity.vault_pubkey).unwrap(),
+        phone: XOnlyKey(phone_key.serialize()).into(),
+        hww: XOnlyKey::from_hex(&identity.vault_pubkey).unwrap().into(),
         recovery_locktime: 1_234_567_890,
     };
 

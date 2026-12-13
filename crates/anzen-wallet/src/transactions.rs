@@ -2,13 +2,21 @@
 //!
 //! The protocol crate decides every transaction and signature message. PSBTs only carry the
 //! descriptor metadata Miniscript needs to finalize witnesses, plus the collected signatures.
+//!
+//! A SHRINCS vault's inputs spend Pay-to-Merkle-Root outputs, which PSBT and Miniscript do not
+//! know. Their PSBTs carry the leaf each input reveals and its SHRINCS signatures in proprietary
+//! fields ([`shrincs`]), and this module builds their witnesses itself.
 
 use anyhow::{Context, Result, bail};
 use anzen_common::{
     policy::{ControllerPath, ControllerPolicy, SpendPath, VaultPolicy},
     protocol,
 };
-use anzen_protocol::{tx, wire::Signature};
+use anzen_protocol::{
+    script::{Scripts, ShrincsKey},
+    tx,
+    wire::{ShrincsSignature, Signature},
+};
 use bitcoin::{
     Psbt, Transaction, TxOut,
     hashes::Hash,
@@ -41,6 +49,13 @@ pub fn protocol_psbt(
         .filter(|(_, spend)| spend.is_controller())
         .map(|(index, _)| index)
         .collect::<Vec<_>>();
+    if let (Some(vault), Some(controller)) = (vault.shrincs(), controller.shrincs()) {
+        let scripts = Scripts {
+            vault: vault.clone(),
+            controller: controller.clone(),
+        };
+        return shrincs::psbt(transaction, prevouts, spends, &scripts);
+    }
     create_policy_psbt(
         protocol::transaction(transaction)?,
         &protocol::prevouts(prevouts),
@@ -264,6 +279,9 @@ pub fn sign_controller_psbt_inputs(
     input_indexes: &[usize],
 ) -> Result<()> {
     validate_default_sighashes(psbt)?;
+    if shrincs::is_shrincs(psbt) {
+        bail!("a SHRINCS vault's connectors are signed with the device's SHRINCS key");
+    }
     let secp = Secp256k1::new();
     let (signing_pubkey, _) = XOnlyPublicKey::from_keypair(keypair);
     let signer = ControllerSigner::new(policy, path)?;
@@ -454,13 +472,340 @@ pub(crate) fn validate_default_sighashes(psbt: &Psbt) -> Result<()> {
     Ok(())
 }
 
+/// What one device's signatures for the vault inputs both devices sign come to: one finished
+/// MuSig2 signature for a Taproot vault's key path, or each device's own SHRINCS signature.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum JointSignature {
+    Key([u8; 64]),
+    Shrincs { phone: Vec<u8>, hww: Vec<u8> },
+}
+
+/// Add the finished signatures of the vault inputs both devices sign, checking each against its
+/// input's message.
+pub fn attach_joint_signatures(
+    psbt: &mut Psbt,
+    input_indexes: &[usize],
+    scripts: &Scripts,
+    signatures: &[JointSignature],
+) -> Result<()> {
+    if input_indexes.len() != signatures.len() {
+        bail!("signature count does not match the transaction inputs");
+    }
+    if shrincs::is_shrincs(psbt) {
+        let (phone, hww) = protocol::protocol(scripts.vault.keys.shrincs())?;
+        for (&index, signature) in input_indexes.iter().zip(signatures) {
+            let JointSignature::Shrincs {
+                phone: phone_signature,
+                hww: hww_signature,
+            } = signature
+            else {
+                bail!("a SHRINCS vault input needs both devices' SHRINCS signatures");
+            };
+            shrincs::attach(psbt, index, phone, phone_signature)?;
+            shrincs::attach(psbt, index, hww, hww_signature)?;
+        }
+        return Ok(());
+    }
+    let keys = signatures
+        .iter()
+        .map(|signature| match signature {
+            JointSignature::Key(signature) => Ok(*signature),
+            JointSignature::Shrincs { .. } => {
+                bail!("a Taproot vault input needs a joint signature")
+            }
+        })
+        .collect::<Result<Vec<_>>>()?;
+    attach_key_path_signatures(
+        psbt,
+        input_indexes,
+        XOnlyPublicKey::from_slice(&scripts.vault.output.output_key)?,
+        &keys,
+    )
+}
+
+/// Verify the signer's own signatures for the inputs it spends alone through `path`, and add
+/// them to the PSBT.
+pub fn attach_signer_signatures(
+    psbt: &mut Psbt,
+    input_indexes: &[usize],
+    scripts: &Scripts,
+    path: tx::SpendPath,
+    schnorr: &[Signature],
+    shrincs_signatures: &[ShrincsSignature],
+) -> Result<()> {
+    if shrincs::is_shrincs(psbt) {
+        if !schnorr.is_empty() || input_indexes.len() != shrincs_signatures.len() {
+            bail!("signature count does not match the transaction inputs");
+        }
+        let hww = protocol::protocol(scripts.vault.keys.hww.shrincs())?;
+        for (&index, signature) in input_indexes.iter().zip(shrincs_signatures) {
+            shrincs::attach(psbt, index, hww, &signature.0)?;
+        }
+        return Ok(());
+    }
+    if !shrincs_signatures.is_empty() {
+        bail!("a Taproot vault's approval carries no SHRINCS signatures");
+    }
+    let anzen_protocol::sighash::SigningPath::Leaf(leaf) = scripts.signing_path(path) else {
+        bail!("the signer spends alone only through its own leaf");
+    };
+    attach_signatures(
+        psbt,
+        input_indexes,
+        protocol::bitcoin_key(*protocol::protocol(scripts.vault.keys.hww.secp())?)?,
+        TapLeafHash::from_byte_array(leaf),
+        schnorr,
+    )
+}
+
+/// Check that these inputs carry everything their witnesses need.
+pub fn check_inputs_finalize(psbt: &Psbt, input_indexes: &[usize]) -> Result<()> {
+    if shrincs::is_shrincs(psbt) {
+        for &index in input_indexes {
+            shrincs::witness(psbt, index)
+                .with_context(|| format!("policy input {index} cannot finalize"))?;
+        }
+        return Ok(());
+    }
+    let secp = Secp256k1::verification_only();
+    let mut trial = psbt.clone();
+    for &input in input_indexes {
+        trial
+            .finalize_inp_mut(&secp, input)
+            .map_err(|error| anyhow::anyhow!("policy input {input} cannot finalize: {error:?}"))?;
+    }
+    Ok(())
+}
+
 pub fn finalize_vault_psbt(mut psbt: Psbt) -> Result<Transaction> {
     validate_default_sighashes(&psbt)?;
+    if shrincs::is_shrincs(&psbt) {
+        return shrincs::finalize(&psbt);
+    }
     let secp = Secp256k1::verification_only();
     psbt.finalize_mut(&secp)
         .map_err(|errors| anyhow::anyhow!("unable to finalize vault PSBT: {errors:?}"))?;
     psbt.extract(&secp)
         .context("unable to extract finalized vault transaction")
+}
+
+/// Pay-to-Merkle-Root inputs in a PSBT: the leaf each input reveals and its SHRINCS signatures,
+/// in proprietary fields, and the witness they make.
+pub mod shrincs {
+    use super::*;
+    use anzen_common::{protocol::SoftwareCrypto, shrincs::ShrincsSigner};
+    use anzen_protocol::{
+        script::{PQC_LEAF_VERSION, SHRINCS_KEY_TYPE, SHRINCS_SIGHASH_TYPE, leaf_hash},
+        sighash::SighashCache,
+    };
+    use bitcoin::{Witness, psbt::raw::ProprietaryKey};
+
+    const PREFIX: &[u8] = b"anzen";
+    const LEAF_SCRIPT: u8 = 0;
+    const CONTROL_BLOCK: u8 = 1;
+    /// Keyed by the 48-byte public key that made the signature.
+    const SIGNATURE: u8 = 2;
+
+    fn field(subtype: u8, key: &[u8]) -> ProprietaryKey {
+        ProprietaryKey {
+            prefix: PREFIX.to_vec(),
+            subtype,
+            key: key.to_vec(),
+        }
+    }
+
+    /// Whether this PSBT spends a SHRINCS vault's outputs. A transaction never mixes them with
+    /// any other kind of input.
+    pub fn is_shrincs(psbt: &Psbt) -> bool {
+        psbt.inputs
+            .iter()
+            .any(|input| input.proprietary.contains_key(&field(LEAF_SCRIPT, &[])))
+    }
+
+    /// A PSBT for a protocol-built transaction of a SHRINCS vault: every input with the leaf its
+    /// spend path reveals.
+    pub fn psbt(
+        transaction: &tx::Transaction,
+        prevouts: &[tx::TxOut],
+        spends: &[tx::SpendPath],
+        scripts: &Scripts,
+    ) -> Result<Psbt> {
+        if transaction.input.len() != prevouts.len() || prevouts.len() != spends.len() {
+            bail!("transaction inputs, previous outputs and spend paths do not match");
+        }
+        let mut psbt = Psbt::from_unsigned_tx(protocol::transaction(transaction)?)?;
+        for (index, (prevout, path)) in protocol::prevouts(prevouts).iter().zip(spends).enumerate()
+        {
+            let expected = if path.is_controller() {
+                &scripts.controller.script_pubkey
+            } else {
+                &scripts.vault.script_pubkey
+            };
+            if prevout.script_pubkey.as_bytes() != expected.as_slice() {
+                bail!("PSBT input {index} does not spend this vault's script");
+            }
+            let leaf = scripts
+                .merkle_leaf(*path)
+                .context("a SHRINCS vault spends every input through a leaf")?;
+            let input = &mut psbt.inputs[index];
+            input.witness_utxo = Some(prevout.clone());
+            input
+                .proprietary
+                .insert(field(LEAF_SCRIPT, &[]), leaf.script.clone());
+            input
+                .proprietary
+                .insert(field(CONTROL_BLOCK, &[]), leaf.control_block.clone());
+        }
+        Ok(psbt)
+    }
+
+    fn leaf(psbt: &Psbt, index: usize) -> Result<(&[u8], &[u8])> {
+        let input = psbt
+            .inputs
+            .get(index)
+            .with_context(|| format!("input index {index} is out of range"))?;
+        let script = input
+            .proprietary
+            .get(&field(LEAF_SCRIPT, &[]))
+            .with_context(|| format!("PSBT input {index} lacks its leaf script"))?;
+        let control_block = input
+            .proprietary
+            .get(&field(CONTROL_BLOCK, &[]))
+            .with_context(|| format!("PSBT input {index} lacks its control block"))?;
+        Ok((script, control_block))
+    }
+
+    /// The SHRINCS keys a leaf checks signatures against, in script order. Anzen's leaves hold
+    /// only direct pushes and single-byte opcodes.
+    fn keys(script: &[u8]) -> Result<Vec<ShrincsKey>> {
+        let mut keys = Vec::new();
+        let mut position = 0;
+        while position < script.len() {
+            let opcode = usize::from(script[position]);
+            position += 1;
+            if (1..=75).contains(&opcode) {
+                let push = script
+                    .get(position..position + opcode)
+                    .context("leaf script ends inside a push")?;
+                if let [SHRINCS_KEY_TYPE, key @ ..] = push
+                    && let Ok(key) = <[u8; 48]>::try_from(key)
+                {
+                    keys.push(ShrincsKey(key));
+                }
+                position += opcode;
+            }
+        }
+        if keys.is_empty() {
+            bail!("leaf script checks no SHRINCS key");
+        }
+        Ok(keys)
+    }
+
+    /// The message SHRINCS signatures cover at this input, by the protocol's own sighash code:
+    /// `rust-bitcoin` cannot compute it, because the key version is not Taproot's.
+    fn message(psbt: &Psbt, index: usize) -> Result<[u8; 32]> {
+        let (script, _) = leaf(psbt, index)?;
+        let unsigned = &psbt.unsigned_tx;
+        let transaction = tx::Transaction {
+            input: unsigned
+                .input
+                .iter()
+                .map(|input| tx::TxIn {
+                    previous_output: protocol::outpoint(input.previous_output),
+                    sequence: input.sequence.0,
+                })
+                .collect(),
+            output: unsigned
+                .output
+                .iter()
+                .map(|output| tx::TxOut {
+                    value: output.value.to_sat(),
+                    script_pubkey: output.script_pubkey.to_bytes(),
+                })
+                .collect(),
+            lock_time: unsigned.lock_time.to_consensus_u32(),
+        };
+        let mut crypto = SoftwareCrypto::new();
+        if protocol::txid(transaction.txid(&mut crypto)) != unsigned.compute_txid() {
+            bail!("PSBT is not a protocol transaction");
+        }
+        let prevouts = psbt
+            .inputs
+            .iter()
+            .map(|input| {
+                let prevout = input
+                    .witness_utxo
+                    .as_ref()
+                    .context("PSBT input lacks its witness UTXO")?;
+                Ok(tx::TxOut {
+                    value: prevout.value.to_sat(),
+                    script_pubkey: prevout.script_pubkey.to_bytes(),
+                })
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let cache = protocol::protocol(SighashCache::new(&mut crypto, &transaction, &prevouts))?;
+        let leaf = leaf_hash(&mut crypto, PQC_LEAF_VERSION, script);
+        Ok(cache.shrincs_script_path(&mut crypto, index, &leaf))
+    }
+
+    /// Verify `signature` by `key` on this input and add it to the PSBT.
+    pub fn attach(psbt: &mut Psbt, index: usize, key: &ShrincsKey, signature: &[u8]) -> Result<()> {
+        let (script, _) = leaf(psbt, index)?;
+        if !keys(script)?.contains(key) {
+            bail!("SHRINCS key is not authorized by the leaf of PSBT input {index}");
+        }
+        anzen_common::shrincs::verify(key, &message(psbt, index)?, signature)
+            .with_context(|| format!("invalid signature on input {index}"))?;
+        psbt.inputs[index]
+            .proprietary
+            .insert(field(SIGNATURE, &key.0), signature.to_vec());
+        Ok(())
+    }
+
+    /// Sign these inputs with the device's SHRINCS key, which their leaves must authorize.
+    pub fn sign(psbt: &mut Psbt, signer: &ShrincsSigner, input_indexes: &[usize]) -> Result<()> {
+        let key = signer.public_key();
+        for &index in input_indexes {
+            let (script, _) = leaf(psbt, index)?;
+            if !keys(script)?.contains(&key) {
+                bail!("this device's key is not authorized by the leaf of PSBT input {index}");
+            }
+            let signature = signer.sign(&message(psbt, index)?)?;
+            attach(psbt, index, &key, &signature)?;
+        }
+        Ok(())
+    }
+
+    /// The witness of one input: a signature for every key its leaf checks, the last key's
+    /// first, each followed by its hash type; then the leaf and its control block.
+    pub fn witness(psbt: &Psbt, index: usize) -> Result<Witness> {
+        let (script, control_block) = leaf(psbt, index)?;
+        let message = message(psbt, index)?;
+        let mut witness = Witness::new();
+        for key in keys(script)?.iter().rev() {
+            let signature = psbt.inputs[index]
+                .proprietary
+                .get(&field(SIGNATURE, &key.0))
+                .with_context(|| format!("PSBT input {index} lacks a signature its leaf needs"))?;
+            anzen_common::shrincs::verify(key, &message, signature)
+                .with_context(|| format!("invalid signature on input {index}"))?;
+            let mut item = signature.clone();
+            item.push(SHRINCS_SIGHASH_TYPE);
+            witness.push(item);
+        }
+        witness.push(script);
+        witness.push(control_block);
+        Ok(witness)
+    }
+
+    /// The finished transaction, every signature checked.
+    pub fn finalize(psbt: &Psbt) -> Result<Transaction> {
+        let mut transaction = psbt.unsigned_tx.clone();
+        for index in 0..transaction.input.len() {
+            transaction.input[index].witness = witness(psbt, index)?;
+        }
+        Ok(transaction)
+    }
 }
 
 #[cfg(test)]
@@ -478,8 +823,8 @@ mod tests {
 
     fn vault_keys(phone: &DeviceKeys, hww: &DeviceKeys) -> VaultKeys {
         VaultKeys {
-            phone: protocol::key(phone.vault_pubkey),
-            hww: protocol::key(hww.vault_pubkey),
+            phone: protocol::key(phone.vault_pubkey).into(),
+            hww: protocol::key(hww.vault_pubkey).into(),
             recovery_locktime: anzen_common::DEFAULT_RECOVERY_LOCKTIME,
         }
     }
@@ -914,8 +1259,8 @@ mod tests {
         let scripts = Scripts::new(
             &mut crypto,
             &anzen_protocol::script::VaultKeys {
-                phone: protocol::key(phone.vault_pubkey),
-                hww: protocol::key(hww.vault_pubkey),
+                phone: protocol::key(phone.vault_pubkey).into(),
+                hww: protocol::key(hww.vault_pubkey).into(),
                 recovery_locktime: anzen_common::DEFAULT_RECOVERY_LOCKTIME,
             },
         )
@@ -961,6 +1306,146 @@ mod tests {
             let mut psbt = unsigned.clone();
             sign_controller_psbt_inputs(&mut psbt, &controller, path, keypair, &[0]).unwrap();
             assert!(finalize_vault_psbt(psbt).is_ok());
+        }
+    }
+
+    mod shrincs_vault {
+        use super::*;
+        use anzen_common::shrincs::{SHRINCSNET, ShrincsSigner};
+        use anzen_protocol::tx::SpendPath;
+        use std::str::FromStr;
+
+        struct Devices {
+            _directory: tempfile::TempDir,
+            phone: ShrincsSigner,
+            hww: ShrincsSigner,
+            scripts: Scripts,
+        }
+
+        fn devices() -> Devices {
+            let directory = tempfile::tempdir().unwrap();
+            let secp = bitcoin::key::Secp256k1::new();
+            let signer = |name: &str| {
+                let keys = DeviceKeys::generate_for_network(&secp, SHRINCSNET).unwrap();
+                let directory = directory.path().join(name);
+                ShrincsSigner::start_record(&directory, &keys).unwrap();
+                ShrincsSigner::open(&directory, &keys).unwrap()
+            };
+            let (phone, hww) = (signer("phone"), signer("hww"));
+            let scripts = Scripts::new(
+                &mut protocol::SoftwareCrypto::new(),
+                &VaultKeys {
+                    phone: phone.public_key().into(),
+                    hww: hww.public_key().into(),
+                    recovery_locktime: anzen_common::DEFAULT_RECOVERY_LOCKTIME,
+                },
+            )
+            .unwrap();
+            Devices {
+                _directory: directory,
+                phone,
+                hww,
+                scripts,
+            }
+        }
+
+        fn inputs(values: &[u64]) -> Vec<Input> {
+            values
+                .iter()
+                .enumerate()
+                .map(|(index, &value_sats)| Input {
+                    outpoint: anzen_protocol::tx::OutPoint {
+                        txid: anzen_protocol::tx::Txid([index as u8 + 1; 32]),
+                        vout: 0,
+                    },
+                    value_sats,
+                })
+                .collect()
+        }
+
+        fn psbt(scripts: &Scripts, spend: &spend::Spend) -> Psbt {
+            shrincs::psbt(&spend.transaction, &spend.prevouts, &spend.spends, scripts).unwrap()
+        }
+
+        #[test]
+        fn both_devices_sign_a_vault_spend_through_the_joint_leaf() {
+            let devices = devices();
+            let destination = [&[0x51, 0x20][..], &[7; 32]].concat();
+            let spend = spend::vault_sweep(
+                &mut protocol::SoftwareCrypto::new(),
+                &devices.scripts,
+                &inputs(&[60_000, 40_000]),
+                SpendPath::Cooperative,
+                &destination,
+            )
+            .unwrap();
+            let mut psbt = psbt(&devices.scripts, &spend);
+            assert!(shrincs::is_shrincs(&psbt));
+            // The protocol's messages are the ones the PSBT is signed over.
+            let messages = spend
+                .messages(&mut protocol::SoftwareCrypto::new())
+                .unwrap();
+            let signatures = messages
+                .iter()
+                .map(|message| JointSignature::Shrincs {
+                    phone: devices.phone.sign(message).unwrap(),
+                    hww: devices.hww.sign(message).unwrap(),
+                })
+                .collect::<Vec<_>>();
+            assert!(finalize_vault_psbt(psbt.clone()).is_err());
+            // A signature for another input is refused.
+            let swapped = [signatures[1].clone(), signatures[0].clone()];
+            assert!(
+                attach_joint_signatures(&mut psbt.clone(), &[0, 1], &devices.scripts, &swapped)
+                    .is_err()
+            );
+            attach_joint_signatures(&mut psbt, &[0, 1], &devices.scripts, &signatures).unwrap();
+            check_inputs_finalize(&psbt, &[0, 1]).unwrap();
+            // PSBT text carries everything: policy transactions are stored that way.
+            let psbt = Psbt::from_str(&psbt.to_string()).unwrap();
+            let transaction = finalize_vault_psbt(psbt).unwrap();
+            let leaf = devices.scripts.merkle_leaf(SpendPath::Cooperative).unwrap();
+            for input in &transaction.input {
+                let witness = input.witness.to_vec();
+                assert_eq!(witness.len(), 4);
+                assert_eq!((witness[0].len(), witness[1].len()), (694, 694));
+                assert_eq!(witness[2], leaf.script);
+                assert_eq!(witness[3], leaf.control_block);
+            }
+            // The fee the protocol fixed covers the real size at 1 sat/vB.
+            assert!(spend.fee_sats >= transaction.vsize() as u64);
+            assert!(spend.fee_sats <= transaction.vsize() as u64 + 2);
+        }
+
+        #[test]
+        fn either_device_spends_a_connector_through_its_own_leaf() {
+            let devices = devices();
+            let destination = [&[0x51, 0x20][..], &[7; 32]].concat();
+            for (path, signer, other) in [
+                (SpendPath::ControllerPhone, &devices.phone, &devices.hww),
+                (SpendPath::ControllerHww, &devices.hww, &devices.phone),
+            ] {
+                let spend = spend::controller_revocation(
+                    &mut protocol::SoftwareCrypto::new(),
+                    &devices.scripts,
+                    &inputs(&[CONNECTOR_VALUE_SATS]),
+                    path,
+                    &destination,
+                )
+                .unwrap();
+                let mut psbt = psbt(&devices.scripts, &spend);
+                // The other device's key is not in this leaf.
+                assert!(shrincs::sign(&mut psbt, other, &[0]).is_err());
+                shrincs::sign(&mut psbt, signer, &[0]).unwrap();
+                let transaction = finalize_vault_psbt(psbt).unwrap();
+                let witness = transaction.input[0].witness.to_vec();
+                assert_eq!(witness.len(), 3);
+                assert_eq!(
+                    witness[1],
+                    devices.scripts.merkle_leaf(path).unwrap().script
+                );
+                assert!(spend.fee_sats >= transaction.vsize() as u64);
+            }
         }
     }
 }

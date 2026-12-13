@@ -31,12 +31,13 @@ use anzen_protocol::{
     },
     crypto::Crypto,
     policy::{EpochAnchor, Limits, Linkage, PolicyGraph},
-    script::{Scripts, VaultKeys, XOnlyKey},
+    script::{DeviceKey, Scheme, Scripts, VaultKeys, XOnlyKey},
+    sighash::SigningPath,
     spend::Spend,
     wire::{
         self, CooperativeSignature, OfflineAction, OfflineActionApproval, OfflineActionRequest,
-        PolicyApproval, PolicyRequest, PubNonce, RotationApproval, RotationRequest, Signature,
-        SweepApproval, SweepRequest,
+        PolicyApproval, PolicyRequest, PubNonce, RotationApproval, RotationRequest,
+        ShrincsSignature, Signature, SweepApproval, SweepRequest,
     },
 };
 use serde::{Deserialize, Serialize};
@@ -73,6 +74,47 @@ pub trait Keys {
         &mut self,
         session: &CooperativeSession<'_>,
     ) -> Result<CooperativeSignature>;
+
+    /// The key this signer contributes to the vault: [`Self::vault_key`], unless the device signs
+    /// with a SHRINCS key.
+    fn device_key(&mut self) -> Result<DeviceKey> {
+        self.vault_key().map(DeviceKey::Secp)
+    }
+
+    /// A stateful SHRINCS signature over a 32-byte message, under the empty context, by the key
+    /// [`Self::device_key`] returns. Only devices with a SHRINCS key implement it.
+    ///
+    /// One-time keys: every signature uses up one of the key's one-time keys, and signing two
+    /// messages with the same one lets anyone forge. Implementations must record durably that a
+    /// one-time key is used before they release its signature, and must refuse to sign once the
+    /// key has none left or its record is missing, rather than fall back to the far larger
+    /// stateless signature, whose size no fee here pays for.
+    fn sign_shrincs(&mut self, _message: &[u8; 32]) -> Result<Vec<u8>> {
+        Err(Error::SigningFailed)
+    }
+}
+
+/// A device's signatures for the vault inputs both devices sign: its halves of joint MuSig2
+/// signatures for a Taproot vault, or its own SHRINCS signatures.
+#[derive(Default)]
+struct Joint {
+    musig: Vec<CooperativeSignature>,
+    shrincs: Vec<ShrincsSignature>,
+}
+
+/// A device's signatures for the inputs it signs alone.
+#[derive(Default)]
+struct Alone {
+    schnorr: Vec<Signature>,
+    shrincs: Vec<ShrincsSignature>,
+}
+
+/// The messages hardware signers answer carry only a Taproot vault's signatures.
+fn taproot_only(state: &State) -> Result<()> {
+    match state.keys.scheme()? {
+        Scheme::Taproot => Ok(()),
+        Scheme::Shrincs => Err(Error::UnsupportedVersion),
+    }
 }
 
 /// Everything the signer remembers between requests.
@@ -171,12 +213,12 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
     pub fn pair(
         &mut self,
         network: Network,
-        phone: XOnlyKey,
+        phone: impl Into<DeviceKey>,
         recovery_locktime: u32,
     ) -> Result<State> {
         let keys = VaultKeys {
-            phone,
-            hww: self.keys.vault_key()?,
+            phone: phone.into(),
+            hww: self.keys.device_key()?,
             recovery_locktime,
         };
         Scripts::new(self.crypto, &keys)?;
@@ -230,12 +272,13 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         request: &PolicyRequest,
         now: Option<u64>,
     ) -> Result<(PolicyApproval, State)> {
-        let (signatures, next) = self.sign_policy_request(state, request, now)?;
+        let (signatures, next) = self.sign_policy_for(state, request, now)?;
         Ok((
             PolicyApproval {
                 version: wire::VERSION,
                 request: request.clone(),
-                signatures,
+                signatures: signatures.musig,
+                shrincs_signatures: signatures.shrincs,
             },
             next,
         ))
@@ -250,6 +293,17 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         request: &PolicyRequest,
         now: Option<u64>,
     ) -> Result<(Vec<CooperativeSignature>, State)> {
+        taproot_only(state)?;
+        let (signatures, next) = self.sign_policy_for(state, request, now)?;
+        Ok((signatures.musig, next))
+    }
+
+    fn sign_policy_for(
+        &mut self,
+        state: &State,
+        request: &PolicyRequest,
+        now: Option<u64>,
+    ) -> Result<(Joint, State)> {
         self.check_state(state)?;
         let (scripts, graph, _) = self.policy(state, request, now)?;
         let anchor = graph.anchor();
@@ -286,9 +340,13 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         state: &State,
         request: &SweepRequest,
     ) -> Result<SweepApproval> {
+        self.check_state(state)?;
+        let (scripts, spend) = self.sweep(state, request)?;
+        let signatures = self.sign_joint_spend(&scripts, &spend, &request.phone_nonces)?;
         Ok(SweepApproval {
             version: wire::VERSION,
-            signatures: self.sign_sweep_request(state, request)?,
+            signatures: signatures.musig,
+            shrincs_signatures: signatures.shrincs,
             request: request.clone(),
         })
     }
@@ -301,9 +359,12 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         state: &State,
         request: &SweepRequest,
     ) -> Result<Vec<CooperativeSignature>> {
+        taproot_only(state)?;
         self.check_state(state)?;
         let (scripts, spend) = self.sweep(state, request)?;
-        self.sign_joint_spend(&scripts, &spend, &request.phone_nonces)
+        Ok(self
+            .sign_joint_spend(&scripts, &spend, &request.phone_nonces)?
+            .musig)
     }
 
     #[inline(never)] // Hardware signer memory: see the note on this impl.
@@ -332,9 +393,13 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         state: &State,
         request: &OfflineActionRequest,
     ) -> Result<OfflineActionApproval> {
+        self.check_state(state)?;
+        let (_, spend, _) = self.offline_action(state, request)?;
+        let signatures = self.sign_spend(&spend)?;
         Ok(OfflineActionApproval {
             version: wire::VERSION,
-            signatures: self.sign_offline_action_request(state, request)?,
+            signatures: signatures.schnorr,
+            shrincs_signatures: signatures.shrincs,
             request: request.clone(),
         })
     }
@@ -347,9 +412,10 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         state: &State,
         request: &OfflineActionRequest,
     ) -> Result<Vec<Signature>> {
+        taproot_only(state)?;
         self.check_state(state)?;
-        let (_, spend, leaf) = self.offline_action(state, request)?;
-        self.sign_spend(&spend, &leaf)
+        let (_, spend, _) = self.offline_action(state, request)?;
+        Ok(self.sign_spend(&spend)?.schnorr)
     }
 
     #[inline(never)] // Hardware signer memory: see the note on this impl.
@@ -389,14 +455,17 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         request: &RotationRequest,
         now: Option<u64>,
     ) -> Result<(RotationApproval, State)> {
-        let (signatures, next) = self.sign_rotation_request(state, request, now)?;
+        let (sweep, revocation, policy, next) = self.sign_rotation_for(state, request, now)?;
         Ok((
             RotationApproval {
                 version: wire::VERSION,
                 request: request.clone(),
-                sweep_signatures: signatures.sweep,
-                revocation_signatures: signatures.revocation,
-                policy_signatures: signatures.policy,
+                sweep_signatures: sweep.musig,
+                revocation_signatures: revocation.schnorr,
+                policy_signatures: policy.musig,
+                sweep_shrincs_signatures: sweep.shrincs,
+                revocation_shrincs_signatures: revocation.shrincs,
+                policy_shrincs_signatures: policy.shrincs,
             },
             next,
         ))
@@ -411,15 +480,32 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         request: &RotationRequest,
         now: Option<u64>,
     ) -> Result<(hardware::RotationSignatures, State)> {
+        taproot_only(state)?;
+        let (sweep, revocation, policy, next) = self.sign_rotation_for(state, request, now)?;
+        Ok((
+            hardware::RotationSignatures {
+                sweep: sweep.musig,
+                revocation: revocation.schnorr,
+                policy: policy.musig,
+            },
+            next,
+        ))
+    }
+
+    fn sign_rotation_for(
+        &mut self,
+        state: &State,
+        request: &RotationRequest,
+        now: Option<u64>,
+    ) -> Result<(Joint, Alone, Joint, State)> {
         self.check_state(state)?;
         let (plan, _) = self.rotation(state, request, now)?;
-        let sweep_signatures =
-            self.sign_joint_spend(&plan.old_scripts, &plan.sweep, &request.sweep_nonces)?;
-        let revocation_signatures = match &plan.revocation {
-            Some(spend) => self.sign_spend(spend, &plan.old_scripts.controller.hww_leaf)?,
-            None => Vec::new(),
+        let sweep = self.sign_joint_spend(&plan.old_scripts, &plan.sweep, &request.sweep_nonces)?;
+        let revocation = match &plan.revocation {
+            Some(spend) => self.sign_spend(spend)?,
+            None => Alone::default(),
         };
-        let (policy_signatures, anchor) = match (plan.renewed, &request.renewed_policy) {
+        let (policy, anchor) = match (plan.renewed, &request.renewed_policy) {
             (Some((scripts, graph)), Some(renewed)) => {
                 let anchor = graph.anchor();
                 (
@@ -427,7 +513,7 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
                     Some(anchor),
                 )
             }
-            _ => (Vec::new(), None),
+            _ => (Joint::default(), None),
         };
         let next = State {
             version: STATE_VERSION,
@@ -437,21 +523,14 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
             anchor,
             anchor_approved_at: now,
         };
-        Ok((
-            hardware::RotationSignatures {
-                sweep: sweep_signatures,
-                revocation: revocation_signatures,
-                policy: policy_signatures,
-            },
-            next,
-        ))
+        Ok((sweep, revocation, policy, next))
     }
 
     fn check_state(&mut self, state: &State) -> Result<()> {
         if state.version != STATE_VERSION {
             return Err(Error::UnsupportedVersion);
         }
-        if state.keys.hww != self.keys.vault_key()? {
+        if state.keys.hww != self.keys.device_key()? {
             return Err(Error::WrongVault);
         }
         Ok(())
@@ -478,13 +557,21 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
             now,
         )?;
         let (scripts, graph) = request.build(self.crypto)?;
-        wire::check_nonces(&request.phone_nonces, graph.cooperative_signature_count())?;
+        wire::check_nonces(
+            scripts.scheme(),
+            &request.phone_nonces,
+            graph.cooperative_signature_count(),
+        )?;
         Ok((scripts, graph, linkage))
     }
 
     fn sweep(&mut self, state: &State, request: &SweepRequest) -> Result<(Scripts, Spend)> {
         Self::check_vault(state, request.network, &request.keys)?;
-        wire::check_nonces(&request.phone_nonces, request.inputs.len())?;
+        wire::check_nonces(
+            request.keys.scheme()?,
+            &request.phone_nonces,
+            request.inputs.len(),
+        )?;
         request.build(self.crypto)
     }
 
@@ -514,36 +601,58 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
             now,
         )?;
         let plan = request.build(self.crypto)?;
-        wire::check_nonces(&request.sweep_nonces, request.sweep_inputs.len())?;
+        let scheme = plan.old_scripts.scheme();
+        wire::check_nonces(scheme, &request.sweep_nonces, request.sweep_inputs.len())?;
         if let (Some((_, graph)), Some(renewed)) = (&plan.renewed, &request.renewed_policy) {
-            wire::check_nonces(&renewed.phone_nonces, graph.cooperative_signature_count())?;
+            wire::check_nonces(
+                scheme,
+                &renewed.phone_nonces,
+                graph.cooperative_signature_count(),
+            )?;
         }
         Ok((plan, linkage))
     }
 
-    /// Sign every joint signature of `graph`, in [`PolicyGraph::cooperative_signing_jobs`]
-    /// order. Hardware signer memory: the graph is consumed, each transaction freed once signed,
-    /// so a device never holds the whole graph and all its signatures at once.
+    /// Sign every vault input of `graph` that both devices sign, in
+    /// [`PolicyGraph::cooperative_signing_jobs`] order. Hardware signer memory: the graph is
+    /// consumed, each transaction freed once signed, so a device never holds the whole graph and
+    /// all its signatures at once.
     fn sign_policy(
         &mut self,
         scripts: &Scripts,
         graph: PolicyGraph,
         nonces: &[PubNonce],
-    ) -> Result<Vec<CooperativeSignature>> {
-        wire::check_nonces(nonces, graph.cooperative_signature_count())?;
-        let mut signatures = Vec::with_capacity(nonces.len());
+    ) -> Result<Joint> {
+        let count = graph.cooperative_signature_count();
+        wire::check_nonces(scripts.scheme(), nonces, count)?;
+        let mut signatures = Joint::default();
         let keys = &mut *self.keys;
-        let mut nonces = nonces.iter();
-        graph.sign_each(self.crypto, |message| {
-            let phone_nonce = nonces.next().ok_or(Error::NonceCountMismatch)?;
-            signatures.push(keys.sign_cooperative(&CooperativeSession {
-                keys: &scripts.vault.keys,
-                merkle_root: &scripts.vault.merkle_root,
-                message,
-                phone_nonce,
-            })?);
-            Ok(())
-        })?;
+        match scripts.scheme() {
+            Scheme::Taproot => {
+                signatures.musig.reserve_exact(count);
+                let mut nonces = nonces.iter();
+                graph.sign_each(self.crypto, |message| {
+                    let phone_nonce = nonces.next().ok_or(Error::NonceCountMismatch)?;
+                    signatures
+                        .musig
+                        .push(keys.sign_cooperative(&CooperativeSession {
+                            keys: &scripts.vault.keys,
+                            merkle_root: &scripts.vault.merkle_root,
+                            message,
+                            phone_nonce,
+                        })?);
+                    Ok(())
+                })?;
+            }
+            Scheme::Shrincs => {
+                graph.sign_each(self.crypto, |message| {
+                    signatures
+                        .shrincs
+                        .push(keys.sign_shrincs(message).map(ShrincsSignature)?);
+                    Ok(())
+                })?;
+            }
+        }
         Ok(signatures)
     }
 
@@ -552,14 +661,28 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         scripts: &Scripts,
         spend: &Spend,
         nonces: &[PubNonce],
-    ) -> Result<Vec<CooperativeSignature>> {
-        let messages = spend.key_path_sighashes(self.crypto)?;
-        wire::check_nonces(nonces, messages.len())?;
-        messages
-            .iter()
-            .zip(nonces)
-            .map(|(message, nonce)| self.sign_jointly(scripts, message, nonce))
-            .collect()
+    ) -> Result<Joint> {
+        let messages = spend.messages(self.crypto)?;
+        wire::check_nonces(scripts.scheme(), nonces, messages.len())?;
+        let mut signatures = Joint::default();
+        match spend.signing {
+            SigningPath::Key => {
+                for (message, nonce) in messages.iter().zip(nonces) {
+                    signatures
+                        .musig
+                        .push(self.sign_jointly(scripts, message, nonce)?);
+                }
+            }
+            SigningPath::ShrincsLeaf(_) => {
+                for message in &messages {
+                    signatures
+                        .shrincs
+                        .push(self.keys.sign_shrincs(message).map(ShrincsSignature)?);
+                }
+            }
+            SigningPath::Leaf(_) => return Err(Error::SigningFailed),
+        }
+        Ok(signatures)
     }
 
     fn sign_jointly(
@@ -576,12 +699,22 @@ impl<'a, C: Crypto + ?Sized, K: Keys + ?Sized> Signer<'a, C, K> {
         })
     }
 
-    fn sign_spend(&mut self, spend: &Spend, leaf: &[u8; 32]) -> Result<Vec<Signature>> {
-        spend
-            .sighashes(self.crypto, leaf)?
-            .into_iter()
-            .map(|sighash| self.keys.sign(&sighash).map(Signature))
-            .collect()
+    /// Sign every input of a spend through a leaf the signer satisfies alone.
+    fn sign_spend(&mut self, spend: &Spend) -> Result<Alone> {
+        let messages = spend.messages(self.crypto)?;
+        let mut signatures = Alone::default();
+        for message in &messages {
+            match spend.signing {
+                SigningPath::Leaf(_) => signatures
+                    .schnorr
+                    .push(self.keys.sign(message).map(Signature)?),
+                SigningPath::ShrincsLeaf(_) => signatures
+                    .shrincs
+                    .push(self.keys.sign_shrincs(message).map(ShrincsSignature)?),
+                SigningPath::Key => return Err(Error::SigningFailed),
+            }
+        }
+        Ok(signatures)
     }
 
     fn address(&mut self, script: &[u8], network: Network) -> Result<String> {

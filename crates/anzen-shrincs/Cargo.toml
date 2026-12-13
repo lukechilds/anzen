@@ -1,0 +1,14 @@
+[package]
+name = "anzen-shrincs"
+version = "0.1.0"
+edition = "2021"
+rust-version = "1.85"
+license = "MIT OR Apache-2.0"
+description = "SHRINCS, the hash-based post-quantum signature scheme of the draft BIP: a vendored copy of bdk_shrincs"
+
+[dependencies]
+hashes = { package = "bitcoin_hashes", version = "0.14", default-features = false }
+
+[features]
+default = ["std"]
+std = ["hashes/std"]

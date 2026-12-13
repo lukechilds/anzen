@@ -38,10 +38,12 @@ pub fn initialize_vault_with_public_hww(
         phone_file.vault_key_index,
     )?;
     let hww_key = hww.parsed_vault_pubkey()?;
-    let policy = VaultPolicy::new_for_network(
-        phone.vault_pubkey,
-        hww_key,
-        phone_file.recovery_locktime,
+    let policy = VaultPolicy::for_keys(
+        &anzen_protocol::script::VaultKeys {
+            phone: anzen_common::shrincs::device_key(&phone)?,
+            hww: hww.device_key()?,
+            recovery_locktime: phone_file.recovery_locktime,
+        },
         network,
     )?;
     let (hot_external, hot_internal) = phone.hot_descriptors(&secp)?;

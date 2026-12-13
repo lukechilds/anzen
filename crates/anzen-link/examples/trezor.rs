@@ -124,15 +124,15 @@ async fn run<T: Transport>(transport: T, state: &Path, image: &Path, ceremony: b
     // A fixed test phone key: this vault is never funded.
     let phone = Keypair::from_seckey_slice(&Secp256k1::new(), &[0x42; 32])?;
     let keys = VaultKeys {
-        phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-        hww: key,
+        phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+        hww: key.into(),
         recovery_locktime: 1_234_567_890,
     };
     eprintln!("Setting a test vault up. Confirm its address on your Trezor if it asks.");
     signer
         .pair(&Pair {
             network: NETWORK,
-            phone: keys.phone,
+            phone: *keys.phone.secp().unwrap(),
             recovery_locktime: keys.recovery_locktime,
         })
         .await?;

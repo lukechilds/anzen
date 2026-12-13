@@ -10,14 +10,15 @@ use super::{
     chain_transport::{MUTINYNET_BLOCK_ONE, check_config, verify_previous},
 };
 use anyhow::{Context, Result, bail, ensure};
-use anzen_common::policy::ControllerPolicy;
+use anzen_common::{
+    policy::ControllerPolicy,
+    shrincs::{SHRINCSNET, SHRINCSNET_BLOCK_ONE, genesis_hash},
+};
 use bdk_electrum::{
     BdkElectrumClient,
     electrum_client::{ElectrumApi, Error, Param, raw_client::RawClient},
 };
-use bitcoin::{
-    Address, BlockHash, Network, OutPoint, Transaction, Txid, blockdata::constants::genesis_block,
-};
+use bitcoin::{Address, BlockHash, Network, OutPoint, Transaction, Txid};
 use serde_json::Value;
 use std::{
     io::{self, Read, Write},
@@ -40,6 +41,8 @@ pub const MUTINYNET_SERVERS: &[&str] = &[
     "wss://mutinynet.com/electrum-websocket",
     "wss://electrum.mutinynet.arkade.sh",
 ];
+/// SHRINCSnet's public Electrum server.
+pub const SHRINCSNET_SERVERS: &[&str] = &["wss://shrincsnet.com/electrum-websocket"];
 /// The only public mainnet Electrum server found that accepts WebSocket connections.
 pub const MAINNET_SERVERS: &[&str] = &["wss://electrum.lu.ke"];
 /// Frames larger than this are refused in either direction.
@@ -49,7 +52,10 @@ pub fn default_servers(network: Network) -> Result<&'static [&'static str]> {
     match network {
         Network::Signet => Ok(MUTINYNET_SERVERS),
         Network::Bitcoin => Ok(MAINNET_SERVERS),
-        _ => bail!("Electrum serves Mutinynet and mainnet; regtest uses Bitcoin Core RPC"),
+        network if network == SHRINCSNET => Ok(SHRINCSNET_SERVERS),
+        _ => bail!(
+            "Electrum serves Mutinynet, SHRINCSnet and mainnet; regtest uses Bitcoin Core RPC"
+        ),
     }
 }
 
@@ -274,6 +280,7 @@ impl<C: Connector> ElectrumBackend<C> {
         let name = match self.network {
             Network::Signet => "Mutinynet",
             Network::Bitcoin => "mainnet",
+            network if network == SHRINCSNET => "SHRINCSnet",
             _ => "configured",
         };
         if self.servers.len() == 1 {
@@ -291,9 +298,15 @@ impl<C: Connector> ElectrumBackend<C> {
             [Param::String("anzen".into()), Param::String("1.4".into())],
         )?;
         ensure!(
-            client.block_header(0)?.block_hash() == genesis_block(self.network).block_hash(),
+            client.block_header(0)?.block_hash() == genesis_hash(self.network),
             "Electrum genesis does not match selected network"
         );
+        if self.network == SHRINCSNET {
+            ensure!(
+                client.block_header(1)?.block_hash() == BlockHash::from_str(SHRINCSNET_BLOCK_ONE)?,
+                "Electrum is not on SHRINCSnet"
+            );
+        }
         if self.network == Network::Signet {
             ensure!(
                 client.block_header(1)?.block_hash() == BlockHash::from_str(MUTINYNET_BLOCK_ONE)?,
@@ -395,11 +408,7 @@ impl<C: Connector> Blockchain for ElectrumBackend<C> {
 
     fn scan_connectors(&self, config: &VaultConfig) -> Result<Vec<VaultUtxo>> {
         check_config(config, self.network)?;
-        let controller = ControllerPolicy::new_for_network(
-            config.phone_vault_pubkey.parse()?,
-            config.hww_vault_pubkey.parse()?,
-            self.network,
-        )?;
+        let controller = ControllerPolicy::for_config(config)?;
         self.run(false, |client| scan(client, &controller.address))
     }
 

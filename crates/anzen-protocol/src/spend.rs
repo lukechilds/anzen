@@ -6,7 +6,7 @@ use crate::{
     crypto::Crypto,
     policy::Input,
     script::Scripts,
-    sighash::SighashCache,
+    sighash::{SighashCache, SigningPath},
     tx::{OutPoint, SpendPath, Transaction, TxIn, TxOut, Txid, minimal_non_dust},
 };
 use alloc::{collections::BTreeSet, vec, vec::Vec};
@@ -20,9 +20,20 @@ pub struct Spend {
     pub spends: Vec<SpendPath>,
     pub amount_sats: u64,
     pub fee_sats: u64,
+    /// What every input's signatures cover.
+    pub signing: SigningPath,
 }
 
 impl Spend {
+    /// The message every input's signatures cover, in input order: for the path and the kind of
+    /// vault this spend was built for.
+    pub fn messages<C: Crypto + ?Sized>(&self, crypto: &mut C) -> Result<Vec<[u8; 32]>> {
+        let cache = SighashCache::new(crypto, &self.transaction, &self.prevouts)?;
+        Ok((0..self.transaction.input.len())
+            .map(|index| cache.message(crypto, index, &self.signing))
+            .collect())
+    }
+
     /// Key-path signature messages for every input: the vault's joint MuSig2 signatures.
     pub fn key_path_sighashes<C: Crypto + ?Sized>(&self, crypto: &mut C) -> Result<Vec<[u8; 32]>> {
         let cache = SighashCache::new(crypto, &self.transaction, &self.prevouts)?;
@@ -73,6 +84,7 @@ pub fn vault_sweep<C: Crypto + ?Sized>(
     };
     single_output(
         crypto,
+        scripts,
         inputs,
         &scripts.vault.script_pubkey,
         path,
@@ -95,6 +107,7 @@ pub fn controller_revocation<C: Crypto + ?Sized>(
     }
     let spend = single_output(
         crypto,
+        scripts,
         connectors,
         &scripts.controller.script_pubkey,
         path,
@@ -108,8 +121,10 @@ pub fn controller_revocation<C: Crypto + ?Sized>(
     Ok(spend)
 }
 
+#[allow(clippy::too_many_arguments)]
 fn single_output<C: Crypto + ?Sized>(
     crypto: &mut C,
+    scripts: &Scripts,
     inputs: &[Input],
     script_pubkey: &[u8],
     path: SpendPath,
@@ -144,7 +159,7 @@ fn single_output<C: Crypto + ?Sized>(
     };
     let spends = vec![path; inputs.len()];
     let fee_sats = transaction
-        .estimated_vsize(&spends)?
+        .estimated_vsize_for(scripts.scheme(), &spends)?
         .checked_mul(FEE_RATE_SAT_VB)
         .ok_or(Error::AmountOverflow)?;
     let amount_sats = input_sats
@@ -164,5 +179,6 @@ fn single_output<C: Crypto + ?Sized>(
         spends,
         amount_sats,
         fee_sats,
+        signing: scripts.signing_path(path),
     })
 }

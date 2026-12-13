@@ -169,6 +169,7 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "anzen-protocol",
+ "anzen-shrincs",
  "anzen-storage",
  "bip39",
  "bitcoin",
@@ -269,6 +270,13 @@ dependencies = [
  "serde",
  "serde_json",
  "sha2",
+]
+
+[[package]]
+name = "anzen-shrincs"
+version = "0.1.0"
+dependencies = [
+ "bitcoin_hashes",
 ]
 
 [[package]]

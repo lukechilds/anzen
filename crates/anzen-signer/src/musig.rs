@@ -77,8 +77,9 @@ pub fn sign_last<A: Arithmetic + ?Sized>(
 ) -> Result<CooperativeSignature> {
     // Each x-only vault key enters aggregation as its even-y point, so sign with that point's
     // secret.
+    let own_key = session.keys.hww.secp()?;
     let own_point = math.base_mul(secret)?;
-    if x(&own_point) != session.keys.hww.0 {
+    if x(&own_point) != own_key.0 {
         return Err(Error::WrongVault);
     }
     let secret = if odd(&own_point) {
@@ -86,10 +87,10 @@ pub fn sign_last<A: Arithmetic + ?Sized>(
     } else {
         *secret
     };
-    let own = plain_key(&session.keys.hww);
+    let own = plain_key(own_key);
 
     // KeyAgg: the first sorted key is weighted by a hash of the key list, the second by one.
-    let [first, second] = sorted_keys(session.keys);
+    let [first, second] = sorted_keys(session.keys)?;
     if first == second {
         return Err(Error::InvalidKey);
     }

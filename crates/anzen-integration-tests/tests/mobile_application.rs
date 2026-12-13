@@ -737,7 +737,8 @@ fn check_restored_rotation(monthly_limit_sats: u64, emergency_access_limit_sats:
         bitcoin::secp256k1::XOnlyPublicKey::from_str(&devices.config.hww_vault_pubkey)
             .unwrap()
             .serialize(),
-    );
+    )
+    .into();
     assert!(devices.signer.review_phone_rotation(&wrong).is_err());
     let review = devices.signer.review_phone_rotation(&request).unwrap();
     assert!(
@@ -1249,6 +1250,7 @@ fn cooperative_sweep_requires_the_exact_review_and_both_separate_devices() {
         version: package.version,
         request: package.clone(),
         signatures: vec![],
+        shrincs_signatures: vec![],
     };
     assert!(devices.phone.activate_sweep(&backend, &unsigned).is_err());
     assert_eq!(backend.broadcasts.get(), 0);
@@ -1367,6 +1369,7 @@ fn policy_review_and_approval_work_across_isolated_devices() {
         version: package.version,
         request: package.clone(),
         signatures: vec![],
+        shrincs_signatures: vec![],
     };
     assert!(devices.phone.activate_policy(&backend, &unsigned).is_err());
     assert_eq!(backend.broadcasts.get(), 0);

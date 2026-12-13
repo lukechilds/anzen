@@ -63,7 +63,17 @@ impl VaultConfig {
         if phone == hww {
             bail!("phone and hardware wallet must use independent keys");
         }
-        let policy = VaultPolicy::new_for_network(phone, hww, self.recovery_locktime, network)?;
+        // A SHRINCS vault's policy is the one its recorded text names: the two keys above only
+        // identify the devices to each other.
+        let policy = if crate::shrincs::scheme(network) == anzen_protocol::script::Scheme::Shrincs {
+            let policy = VaultPolicy::from_descriptor_for_network(&self.vault_descriptor, network)?;
+            if policy.shrincs().is_none() || policy.recovery_locktime()? != self.recovery_locktime {
+                bail!("a vault on SHRINCSnet must use SHRINCS keys");
+            }
+            policy
+        } else {
+            VaultPolicy::new_for_network(phone, hww, self.recovery_locktime, network)?
+        };
         if self.hww_recovery_seconds != HWW_RECOVERY_SECONDS
             || self.vault_descriptor != policy.descriptor_string()
             || self.vault_address != policy.address.to_string()
@@ -98,6 +108,10 @@ pub struct PublicDeviceFile {
     pub kind: String,
     pub network: String,
     pub vault_pubkey: String,
+    /// The device's SHRINCS vault key, on a network whose vaults use SHRINCS keys. `vault_pubkey`
+    /// is then only the key the other device knows this one by.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub shrincs_pubkey: Option<String>,
 }
 
 impl PublicDeviceFile {
@@ -109,12 +123,36 @@ impl PublicDeviceFile {
         XOnlyPublicKey::from_str(&self.vault_pubkey).context("invalid public device vault key")
     }
 
+    pub fn parsed_shrincs_pubkey(&self) -> Result<Option<anzen_protocol::script::ShrincsKey>> {
+        self.shrincs_pubkey
+            .as_deref()
+            .map(|key| {
+                anzen_protocol::script::ShrincsKey::from_hex(key)
+                    .map_err(|_| anyhow::anyhow!("invalid public device SHRINCS key"))
+            })
+            .transpose()
+    }
+
+    /// The key this device contributes to a vault on its network.
+    pub fn device_key(&self) -> Result<anzen_protocol::script::DeviceKey> {
+        Ok(match self.parsed_shrincs_pubkey()? {
+            Some(key) => key.into(),
+            None => crate::protocol::key(self.parsed_vault_pubkey()?).into(),
+        })
+    }
+
     pub fn validate_kind(&self, expected: &str) -> Result<()> {
         if self.version != 1 || self.kind != expected {
             bail!("unsupported public device identity");
         }
-        validate_supported_network(self.bitcoin_network()?)?;
+        let network = self.bitcoin_network()?;
+        validate_supported_network(network)?;
         self.parsed_vault_pubkey()?;
+        let shrincs = crate::shrincs::scheme(network) == anzen_protocol::script::Scheme::Shrincs;
+        if self.shrincs_pubkey.is_some() != shrincs {
+            bail!("public device identity has the wrong kind of vault key for its network");
+        }
+        self.parsed_shrincs_pubkey()?;
         Ok(())
     }
 }
@@ -227,6 +265,7 @@ pub fn network_name(network: Network) -> &'static str {
         Network::Bitcoin => "mainnet",
         Network::Regtest => "regtest",
         Network::Signet => "mutinynet",
+        network if network == crate::shrincs::SHRINCSNET => "shrincsnet",
         _ => "unsupported",
     }
 }
@@ -236,6 +275,7 @@ pub fn parse_network_name(name: &str) -> Result<Network> {
         "mainnet" | "bitcoin" => Ok(Network::Bitcoin),
         "regtest" => Ok(Network::Regtest),
         "mutinynet" => Ok(Network::Signet),
+        "shrincsnet" => Ok(crate::shrincs::SHRINCSNET),
         _ => bail!("unsupported vault network: {name}"),
     }
 }
@@ -243,6 +283,7 @@ pub fn parse_network_name(name: &str) -> Result<Network> {
 pub fn validate_supported_network(network: Network) -> Result<()> {
     match network {
         Network::Bitcoin | Network::Regtest | Network::Signet => Ok(()),
+        network if network == crate::shrincs::SHRINCSNET => Ok(()),
         other => bail!("unsupported vault network: {other}"),
     }
 }

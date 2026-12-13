@@ -365,7 +365,7 @@ fn requests_for_another_vault_or_tampered_destinations_are_rejected() {
     let request = fixture.policy(vec![vault_input(1, 200_000_000)], vec![], LIMITS);
 
     let mut other_vault = request.clone();
-    other_vault.keys.phone = SoftwareKeys::random().xonly();
+    other_vault.keys.phone = SoftwareKeys::random().xonly().into();
     assert_eq!(
         fixture.signer().review_policy(&state, &other_vault, None),
         Err(Error::WrongVault)
@@ -491,7 +491,7 @@ fn rotation_preserves_limits_links_the_old_epoch_and_hands_over_new_state() {
     let previous = graph(&mut fixture, &first);
     let new_phone = SoftwareKeys::random().xonly();
     let new_keys = VaultKeys {
-        phone: new_phone,
+        phone: new_phone.into(),
         hww: fixture.keys().hww,
         recovery_locktime: anzen_protocol::consts::DEFAULT_RECOVERY_LOCKTIME,
     };
@@ -529,7 +529,7 @@ fn rotation_preserves_limits_links_the_old_epoch_and_hands_over_new_state() {
         version: wire::VERSION,
         network: Network::Regtest,
         old_keys: fixture.keys(),
-        new_phone,
+        new_phone: new_phone.into(),
         new_recovery_locktime: new_keys.recovery_locktime,
         sweep_inputs,
         revoke_connectors: vec![

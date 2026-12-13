@@ -9,6 +9,10 @@
 //! that nonce deterministically and keep no state. Input values are taken on trust
 //! because `SIGHASH_DEFAULT` commits to every input amount and script: a signature over a false
 //! value is invalid on chain, so a valid transaction always moves exactly what was reviewed.
+//!
+//! A SHRINCS vault has no joint signature: each device signs every vault input itself. Its
+//! requests carry no nonces, and the signer returns its own complete signatures, which the phone
+//! puts beside its own.
 
 use crate::{
     Error, Result,
@@ -17,7 +21,7 @@ use crate::{
     crypto::Crypto,
     hex,
     policy::{self, Destinations, EpochAnchor, Input, Limits, PolicyGraph, PolicyInputs},
-    script::{Scripts, VaultKeys, XOnlyKey},
+    script::{DeviceKey, SHRINCS_SIGNATURE_LEN, Scheme, Scripts, VaultKeys},
     spend::{self, Spend},
     tx::{OutPoint, SpendPath},
 };
@@ -37,6 +41,43 @@ pub struct PubNonce(pub [u8; 66]);
 /// A MuSig2 partial signature (BIP327 `PartialSig`).
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub struct PartialSignature(pub [u8; 32]);
+
+/// A stateful SHRINCS signature, without the hash type a witness appends to it.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct ShrincsSignature(pub Vec<u8>);
+
+impl Serialize for ShrincsSignature {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> core::result::Result<S::Ok, S::Error> {
+        if serializer.is_human_readable() {
+            serializer.serialize_str(&hex::encode(&self.0))
+        } else {
+            serializer.serialize_bytes(&self.0)
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ShrincsSignature {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> core::result::Result<Self, D::Error> {
+        use serde::de::Error as _;
+        let bytes = if deserializer.is_human_readable() {
+            let text = <alloc::borrow::Cow<'de, str>>::deserialize(deserializer)?;
+            hex::decode_array::<SHRINCS_SIGNATURE_LEN>(&text)
+                .map_err(D::Error::custom)?
+                .to_vec()
+        } else {
+            <Vec<u8>>::deserialize(deserializer)?
+        };
+        if bytes.len() != SHRINCS_SIGNATURE_LEN {
+            return Err(D::Error::custom("a SHRINCS signature of the wrong length"));
+        }
+        Ok(Self(bytes))
+    }
+}
 
 macro_rules! hex_serde {
     ($type:ty) => {
@@ -81,9 +122,14 @@ fn outpoints<'a>(inputs: impl Iterator<Item = &'a Input>) -> BTreeSet<OutPoint> 
     set
 }
 
-/// Every joint signature needs exactly one phone nonce.
-pub fn check_nonces(nonces: &[PubNonce], signatures: usize) -> Result<()> {
-    if nonces.len() != signatures {
+/// Every joint signature needs exactly one phone nonce. A SHRINCS vault has no joint signatures,
+/// so its requests carry none.
+pub fn check_nonces(scheme: Scheme, nonces: &[PubNonce], signatures: usize) -> Result<()> {
+    let expected = match scheme {
+        Scheme::Taproot => signatures,
+        Scheme::Shrincs => 0,
+    };
+    if nonces.len() != expected {
         return Err(Error::NonceCountMismatch);
     }
     Ok(())
@@ -154,6 +200,10 @@ pub struct PolicyApproval {
     pub version: u8,
     pub request: PolicyRequest,
     pub signatures: Vec<CooperativeSignature>,
+    /// The signer's own signature for each of the same messages, when the vault's keys are
+    /// SHRINCS keys. `signatures` is then empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shrincs_signatures: Vec<ShrincsSignature>,
 }
 
 /// Move vault outputs to one destination through the cooperative path.
@@ -196,6 +246,10 @@ pub struct SweepApproval {
     pub version: u8,
     pub request: SweepRequest,
     pub signatures: Vec<CooperativeSignature>,
+    /// The signer's own signature for each of the same messages, when the vault's keys are
+    /// SHRINCS keys. `signatures` is then empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shrincs_signatures: Vec<ShrincsSignature>,
 }
 
 /// Actions the signer can take alone.
@@ -261,6 +315,10 @@ pub struct OfflineActionApproval {
     pub version: u8,
     pub request: OfflineActionRequest,
     pub signatures: Vec<Signature>,
+    /// The signer's own signature for each of the same messages, when the vault's keys are
+    /// SHRINCS keys. `signatures` is then empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub shrincs_signatures: Vec<ShrincsSignature>,
 }
 
 /// Replace the phone key: revoke old connectors to the new vault, sweep the old vault into the
@@ -271,7 +329,7 @@ pub struct RotationRequest {
     pub version: u8,
     pub network: Network,
     pub old_keys: VaultKeys,
-    pub new_phone: XOnlyKey,
+    pub new_phone: DeviceKey,
     /// The new vault's recovery locktime: ground when the new phone key has a vanity address.
     pub new_recovery_locktime: u32,
     pub sweep_inputs: Vec<Input>,
@@ -312,6 +370,10 @@ impl RotationRequest {
         }
         if self.new_phone == self.old_keys.phone {
             return Err(Error::WrongVault);
+        }
+        // A rotation replaces a key with one of its own kind.
+        if self.new_phone.scheme() != self.old_keys.phone.scheme() {
+            return Err(Error::InvalidKey);
         }
         let old_scripts = Scripts::new(crypto, &self.old_keys)?;
         let new_keys = self.new_keys();
@@ -366,6 +428,14 @@ pub struct RotationApproval {
     pub sweep_signatures: Vec<CooperativeSignature>,
     pub revocation_signatures: Vec<Signature>,
     pub policy_signatures: Vec<CooperativeSignature>,
+    /// The signer's own signatures for the same messages, when the vault's keys are SHRINCS keys.
+    /// The three lists above are then empty.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub sweep_shrincs_signatures: Vec<ShrincsSignature>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub revocation_shrincs_signatures: Vec<ShrincsSignature>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub policy_shrincs_signatures: Vec<ShrincsSignature>,
 }
 
 /// A renewed policy must spend exactly the funding transaction's single output under the new

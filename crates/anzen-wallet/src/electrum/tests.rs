@@ -2,6 +2,7 @@ use super::*;
 use anzen_common::keys::DeviceKeys;
 use bdk_electrum::electrum_client::ToElectrumScriptHash;
 use bdk_wallet::KeychainKind;
+use bitcoin::blockdata::constants::genesis_block;
 use bitcoin::{
     Amount, TxOut,
     consensus::encode::{deserialize_hex, serialize_hex},

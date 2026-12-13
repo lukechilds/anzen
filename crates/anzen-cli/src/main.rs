@@ -259,6 +259,9 @@ enum TestNetwork {
     Regtest,
     /// The public Mutinynet signet, over its Electrum WebSocket servers.
     Mutinynet,
+    /// SHRINCSnet, a signet whose vaults use SHRINCS post-quantum keys, over its Electrum
+    /// WebSocket server.
+    Shrincsnet,
 }
 
 impl TestNetwork {
@@ -266,6 +269,7 @@ impl TestNetwork {
         match self {
             Self::Regtest => Network::Regtest,
             Self::Mutinynet => Network::Signet,
+            Self::Shrincsnet => anzen_common::shrincs::SHRINCSNET,
         }
     }
 }
@@ -282,6 +286,9 @@ impl ChainArgs {
             || match network {
                 Network::Regtest => Ok(ChainBackendKind::Rpc),
                 Network::Bitcoin | Network::Signet => Ok(ChainBackendKind::Electrum),
+                network if network == anzen_common::shrincs::SHRINCSNET => {
+                    Ok(ChainBackendKind::Electrum)
+                }
                 other => bail!("unsupported vault network: {other}"),
             },
             Ok,
@@ -856,6 +863,7 @@ fn run_hww(
                 Some(_) => eprintln!(
                     "HWW validated and signed the phone-key rotation plus {} renewed-policy transactions",
                     approval.approval.policy_signatures.len()
+                        + approval.approval.policy_shrincs_signatures.len()
                 ),
                 None => eprintln!("HWW validated and signed the phone-key rotation"),
             }
@@ -1310,6 +1318,7 @@ fn command_network(
             )
         }
         (Some(network @ (Network::Regtest | Network::Signet)), false) => Ok(network),
+        (Some(network), false) if network == anzen_common::shrincs::SHRINCSNET => Ok(network),
         (Some(other), _) => bail!("unsupported vault network: {other}"),
         (None, true) => Ok(Network::Bitcoin),
         (None, false) => Ok(requested.unwrap_or(Network::Regtest)),
@@ -1321,6 +1330,7 @@ fn network_label(network: Network) -> &'static str {
         Network::Bitcoin => "MAINNET — REAL FUNDS",
         Network::Signet => "MUTINYNET — TEST COINS",
         Network::Regtest => "REGTEST ONLY",
+        network if network == anzen_common::shrincs::SHRINCSNET => "SHRINCSNET — TEST COINS",
         _ => "UNSUPPORTED NETWORK",
     }
 }

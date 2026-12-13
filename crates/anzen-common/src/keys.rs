@@ -176,6 +176,7 @@ fn coin_type(network: Network) -> Result<u32> {
     match network {
         Network::Bitcoin => Ok(0),
         Network::Regtest | Network::Signet => Ok(1),
+        network if network == crate::shrincs::SHRINCSNET => Ok(1),
         other => anyhow::bail!("unsupported device-key network: {other}"),
     }
 }

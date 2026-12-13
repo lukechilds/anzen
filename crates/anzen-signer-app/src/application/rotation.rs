@@ -39,11 +39,11 @@ impl SignerApplication {
         request.validate(&config)?;
         let hww = self.keys()?;
         let review = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww)).review_rotation(
-                &state,
-                &request.rotation,
-                Some(now()),
-            ),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .review_rotation(&state, &request.rotation, Some(now())),
         )?;
         if review.new_vault_address != request.new_config.vault_address {
             bail!("rotation configuration does not match its new keys");
@@ -88,11 +88,11 @@ impl SignerApplication {
         request.validate(&config)?;
         let hww = self.keys()?;
         let (approval, new_state) = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww)).approve_rotation(
-                &state,
-                &request.rotation,
-                Some(now()),
-            ),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .approve_rotation(&state, &request.rotation, Some(now())),
         )?;
         let backup_response =
             self.wrap_backup_for_config(&request.new_config, &request.backup_request)?;
@@ -149,6 +149,7 @@ impl SignerApplication {
                     version: anzen_protocol::wire::VERSION,
                     request: policy.clone(),
                     signatures: record.approval.approval.policy_signatures.clone(),
+                    shrincs_signatures: record.approval.approval.policy_shrincs_signatures.clone(),
                 },
             )?;
         }

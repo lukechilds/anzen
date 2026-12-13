@@ -9,7 +9,7 @@ pub use anzen_protocol::crypto::SoftwareCrypto;
 use anzen_protocol::{
     address::Network as ProtocolNetwork,
     policy::Input,
-    script::{VaultKeys, XOnlyKey},
+    script::{Scheme, VaultKeys, XOnlyKey},
     tx,
 };
 use bitcoin::{Network, OutPoint, Transaction, Txid, hashes::Hash, secp256k1::XOnlyPublicKey};
@@ -20,6 +20,7 @@ pub fn network(network: Network) -> Result<ProtocolNetwork> {
         Network::Bitcoin => ProtocolNetwork::Mainnet,
         Network::Signet => ProtocolNetwork::Mutinynet,
         Network::Regtest => ProtocolNetwork::Regtest,
+        network if network == crate::shrincs::SHRINCSNET => ProtocolNetwork::Shrincsnet,
         other => bail!("unsupported vault network: {other}"),
     })
 }
@@ -29,6 +30,7 @@ pub fn bitcoin_network(network: ProtocolNetwork) -> Network {
         ProtocolNetwork::Mainnet => Network::Bitcoin,
         ProtocolNetwork::Mutinynet => Network::Signet,
         ProtocolNetwork::Regtest => Network::Regtest,
+        ProtocolNetwork::Shrincsnet => crate::shrincs::SHRINCSNET,
     }
 }
 
@@ -41,14 +43,33 @@ pub fn bitcoin_key(key: XOnlyKey) -> Result<XOnlyPublicKey> {
 }
 
 /// The two device keys and recovery locktime of a validated vault configuration.
+///
+/// A SHRINCS vault's keys are the ones its recorded policy names. The configuration's
+/// `phone_vault_pubkey` and `hww_vault_pubkey` are then the secp256k1 keys the two devices know
+/// each other by: they encrypt what the devices send each other and sign nothing on chain.
 pub fn vault_keys(config: &VaultConfig) -> Result<VaultKeys> {
-    Ok(VaultKeys {
-        phone: key(XOnlyPublicKey::from_str(&config.phone_vault_pubkey)
+    let network = config.bitcoin_network()?;
+    if crate::shrincs::scheme(network) == Scheme::Shrincs {
+        let policy = crate::policy::VaultPolicy::from_descriptor_for_network(
+            &config.vault_descriptor,
+            network,
+        )?;
+        let keys = policy
+            .shrincs()
+            .context("a vault on SHRINCSnet must use SHRINCS keys")?
+            .keys;
+        if keys.recovery_locktime != config.recovery_locktime {
+            bail!("vault configuration does not match its SHRINCS policy");
+        }
+        return Ok(keys);
+    }
+    Ok(VaultKeys::taproot(
+        key(XOnlyPublicKey::from_str(&config.phone_vault_pubkey)
             .context("invalid configured phone vault key")?),
-        hww: key(XOnlyPublicKey::from_str(&config.hww_vault_pubkey)
+        key(XOnlyPublicKey::from_str(&config.hww_vault_pubkey)
             .context("invalid configured HWW vault key")?),
-        recovery_locktime: config.recovery_locktime,
-    })
+        config.recovery_locktime,
+    ))
 }
 
 pub fn config_network(config: &VaultConfig) -> Result<ProtocolNetwork> {

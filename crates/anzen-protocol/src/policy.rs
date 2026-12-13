@@ -14,7 +14,7 @@ use crate::{
     },
     crypto::Crypto,
     script::{P2TR_SCRIPT_LEN, Scripts, is_p2tr},
-    sighash::SighashCache,
+    sighash::{SighashCache, SigningPath},
     tx::{OutPoint, SpendPath, Transaction, TxIn, TxOut, Txid, minimal_non_dust},
 };
 use alloc::{collections::BTreeSet, vec, vec::Vec};
@@ -166,6 +166,9 @@ pub struct PolicyGraph {
     pub emergency_connector_vout: Option<u32>,
     pub allowances: Vec<AllowanceStep>,
     pub emergency: Option<EmergencyAccess>,
+    /// What both devices' signatures for a vault input cover: the key path of a Taproot vault, or
+    /// the joint leaf of a SHRINCS one.
+    pub joint: SigningPath,
 }
 
 /// One vault-input signature the cooperative key path needs from both devices together.
@@ -202,7 +205,7 @@ impl PolicyGraph {
                 jobs.push(SigningJob {
                     transaction: index,
                     input,
-                    sighash: cache.key_path(crypto, input),
+                    sighash: cache.message(crypto, input, &self.joint),
                 });
             }
         }
@@ -226,6 +229,7 @@ impl PolicyGraph {
         crypto: &mut C,
         mut sign: impl FnMut(&[u8; 32]) -> Result<()>,
     ) -> Result<()> {
+        let joint = self.joint;
         let emergency = self
             .emergency
             .into_iter()
@@ -236,7 +240,7 @@ impl PolicyGraph {
         for transaction in transactions {
             let cache = SighashCache::new(crypto, &transaction.transaction, &transaction.prevouts)?;
             for input in transaction.vault_input_indexes() {
-                sign(&cache.key_path(crypto, input))?;
+                sign(&cache.message(crypto, input, &joint))?;
             }
         }
         Ok(())
@@ -355,10 +359,17 @@ pub fn plan(inputs: &PolicyInputs<'_>) -> Result<PolicyPlan> {
 
     let has_emergency = emergency_access_limit_sats > 0;
     let minimum_remainder_value = if has_emergency {
-        let staging = emergency_staging_value(emergency_access_limit_sats, &hot_placeholder)?;
+        let staging = emergency_staging_value(
+            inputs.scripts,
+            emergency_access_limit_sats,
+            &hot_placeholder,
+        )?;
         let trigger_fee =
             emergency_trigger_template(inputs.scripts, OutPoint::null(), staging, vault_dust)
-                .fixed_fee(&[SpendPath::Cooperative, SpendPath::ControllerPhone])?;
+                .fixed_fee_for(
+                    inputs.scripts.scheme(),
+                    &[SpendPath::Cooperative, SpendPath::ControllerPhone],
+                )?;
         staging
             .checked_add(trigger_fee)
             .and_then(|value| value.checked_add(vault_dust))
@@ -386,7 +397,7 @@ pub fn plan(inputs: &PolicyInputs<'_>) -> Result<PolicyPlan> {
             let allowance_value =
                 allowance_chain_value(count, monthly_limit_sats, continuing_fee, final_fee)?;
             let fee = rollover_template(inputs, Some(allowance_value), 1, true, has_emergency)
-                .fixed_fee(&rollover_spends)?;
+                .fixed_fee_for(inputs.scripts.scheme(), &rollover_spends)?;
             let connectors = CONNECTOR_VALUE_SATS * (1 + emergency_connectors);
             let required = fee
                 .checked_add(allowance_value)
@@ -407,8 +418,8 @@ pub fn plan(inputs: &PolicyInputs<'_>) -> Result<PolicyPlan> {
         }
     }
 
-    let fee =
-        rollover_template(inputs, None, 1, false, has_emergency).fixed_fee(&rollover_spends)?;
+    let fee = rollover_template(inputs, None, 1, false, has_emergency)
+        .fixed_fee_for(inputs.scripts.scheme(), &rollover_spends)?;
     let remainder = total_input_sats
         .checked_sub(fee)
         .and_then(|value| value.checked_sub(CONNECTOR_VALUE_SATS * emergency_connectors))
@@ -574,6 +585,7 @@ pub fn build<C: Crypto + ?Sized>(
     };
 
     Ok(PolicyGraph {
+        joint: scripts.signing_path(SpendPath::Cooperative),
         limits,
         plan,
         allowance_vout: has_allowances.then_some(0),
@@ -596,12 +608,15 @@ fn build_emergency<C: Crypto + ?Sized>(
     hot_script: &[u8],
 ) -> Result<EmergencyAccess> {
     let vault_dust = minimal_non_dust(&scripts.vault.script_pubkey);
-    let staging_value_sats = emergency_staging_value(amount_sats, hot_script)?;
+    let staging_value_sats = emergency_staging_value(scripts, amount_sats, hot_script)?;
     if staging_value_sats < vault_dust {
         return Err(Error::DustEmergencyStaging);
     }
     let trigger_fee = emergency_trigger_template(scripts, source, staging_value_sats, vault_dust)
-        .fixed_fee(&[SpendPath::Cooperative, SpendPath::ControllerPhone])?;
+        .fixed_fee_for(
+        scripts.scheme(),
+        &[SpendPath::Cooperative, SpendPath::ControllerPhone],
+    )?;
     let vault_change_value_sats = source_txout
         .value
         .checked_sub(staging_value_sats)
@@ -789,7 +804,10 @@ fn authorization_fee(
         hot_script,
         has_next.then_some(1),
     )
-    .fixed_fee(&[SpendPath::Cooperative, SpendPath::ControllerPhone])
+    .fixed_fee_for(
+        scripts.scheme(),
+        &[SpendPath::Cooperative, SpendPath::ControllerPhone],
+    )
 }
 
 fn emergency_trigger_template(
@@ -825,7 +843,7 @@ fn emergency_trigger_template(
 }
 
 /// The staged amount after the withdrawal pays its fee and absorbs the connector value.
-fn emergency_staging_value(amount_sats: u64, hot_script: &[u8]) -> Result<u64> {
+fn emergency_staging_value(scripts: &Scripts, amount_sats: u64, hot_script: &[u8]) -> Result<u64> {
     if amount_sats < minimal_non_dust(hot_script) {
         return Err(Error::DustEmergencyAmount);
     }
@@ -846,7 +864,10 @@ fn emergency_staging_value(amount_sats: u64, hot_script: &[u8]) -> Result<u64> {
         }],
         lock_time: 0,
     }
-    .fixed_fee(&[SpendPath::Cooperative, SpendPath::ControllerPhone])?;
+    .fixed_fee_for(
+        scripts.scheme(),
+        &[SpendPath::Cooperative, SpendPath::ControllerPhone],
+    )?;
     amount_sats
         .checked_add(withdrawal_fee)
         .and_then(|value| value.checked_sub(CONNECTOR_VALUE_SATS))

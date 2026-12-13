@@ -101,8 +101,7 @@ impl WalletChainUpdate {
             self.checkpoints
                 .first()
                 .is_some_and(|block| block.height == 0
-                    && block.hash
-                        == bitcoin::blockdata::constants::genesis_block(network).block_hash()),
+                    && block.hash == anzen_common::shrincs::genesis_hash(network)),
             "chain update has the wrong genesis"
         );
         let chain = CheckPoint::from_block_ids(self.checkpoints)

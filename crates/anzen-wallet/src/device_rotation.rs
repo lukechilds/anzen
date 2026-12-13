@@ -5,7 +5,7 @@
 use crate::{
     cosigning,
     transactions::{
-        attach_key_path_signatures, attach_signatures, finalize_vault_psbt, protocol_psbt,
+        attach_joint_signatures, attach_signer_signatures, finalize_vault_psbt, protocol_psbt,
     },
 };
 use anyhow::{Context, Result, bail, ensure};
@@ -17,8 +17,7 @@ use anzen_common::{
     storage::VaultConfig,
 };
 use anzen_protocol::wire::{self, PolicyApproval};
-use bitcoin::{Transaction, hashes::Hash, secp256k1::XOnlyPublicKey, taproot::TapLeafHash};
-use std::str::FromStr;
+use bitcoin::Transaction;
 
 /// Everything a rotation approval lets the phone broadcast, in order.
 pub struct FinalizedRotation {
@@ -53,8 +52,7 @@ pub fn finalize(
     let plan = protocol::protocol(request.rotation.build(&mut SoftwareCrypto::new()))?;
     let network = old.bitcoin_network()?;
     let vault = VaultPolicy::from_descriptor_for_network(&old.vault_descriptor, network)?;
-    let hww = XOnlyPublicKey::from_str(&old.hww_vault_pubkey)?;
-    let controller = ControllerPolicy::new_for_network(old_phone.vault_pubkey, hww, network)?;
+    let controller = ControllerPolicy::for_config(old)?;
 
     let revocation = match &plan.revocation {
         Some(spend) => {
@@ -65,17 +63,22 @@ pub fn finalize(
                 &vault,
                 &controller,
             )?;
-            attach_signatures(
+            attach_signer_signatures(
                 &mut psbt,
                 &(0..spend.transaction.input.len()).collect::<Vec<_>>(),
-                hww,
-                TapLeafHash::from_byte_array(plan.old_scripts.controller.hww_leaf),
+                &plan.old_scripts,
+                anzen_protocol::tx::SpendPath::ControllerHww,
                 &approval.revocation_signatures,
+                &approval.revocation_shrincs_signatures,
             )
             .context("signer changed connector revocation")?;
             Some(finalize_vault_psbt(psbt)?)
         }
-        None if approval.revocation_signatures.is_empty() => None,
+        None if approval.revocation_signatures.is_empty()
+            && approval.revocation_shrincs_signatures.is_empty() =>
+        {
+            None
+        }
         None => bail!("signer changed whether connectors are revoked"),
     };
 
@@ -93,13 +96,16 @@ pub fn finalize(
     .finish(
         &cosigning::spend_jobs(&plan.old_scripts, &plan.sweep)?,
         &request.rotation.sweep_nonces,
-        &approval.sweep_signatures,
+        cosigning::SignerAnswer {
+            musig: &approval.sweep_signatures,
+            shrincs: &approval.sweep_shrincs_signatures,
+        },
     )
     .context("signer changed the proposed rotation")?;
-    attach_key_path_signatures(
+    attach_joint_signatures(
         &mut sweep,
         &(0..plan.sweep.transaction.input.len()).collect::<Vec<_>>(),
-        XOnlyPublicKey::from_slice(&plan.old_scripts.vault.output.output_key)?,
+        &plan.old_scripts,
         &signatures,
     )?;
     let sweep = finalize_vault_psbt(sweep)?;
@@ -109,8 +115,13 @@ pub fn finalize(
             version: wire::VERSION,
             request: request.clone(),
             signatures: approval.policy_signatures.clone(),
+            shrincs_signatures: approval.policy_shrincs_signatures.clone(),
         }),
-        None if approval.policy_signatures.is_empty() => None,
+        None if approval.policy_signatures.is_empty()
+            && approval.policy_shrincs_signatures.is_empty() =>
+        {
+            None
+        }
         None => bail!("signer changed whether the renewed policy is enabled"),
     };
     Ok(FinalizedRotation {

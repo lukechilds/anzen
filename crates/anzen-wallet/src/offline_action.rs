@@ -4,13 +4,13 @@
 //! so the signer's review cannot be satisfied on chain by misreported values. The signer does
 //! not claim maturity or unspent status; Bitcoin enforces the recovery sequence.
 
-use crate::transactions::{
-    attach_signatures, finalize_vault_psbt, protocol_psbt, sign_controller_psbt_inputs,
+use crate::{
+    cosigning,
+    transactions::{attach_signer_signatures, finalize_vault_psbt, protocol_psbt},
 };
 use anyhow::{Context, Result, bail};
 use anzen_common::{
-    keys::DeviceKeys,
-    policy::{ControllerPath, ControllerPolicy, VaultPolicy},
+    policy::{ControllerPolicy, VaultPolicy},
     protocol::{self, SoftwareCrypto},
     storage::VaultConfig,
     types::VaultUtxo,
@@ -22,10 +22,7 @@ use anzen_protocol::{
     tx::SpendPath,
     wire,
 };
-use bitcoin::{
-    Address, Psbt, Transaction, hashes::Hash, secp256k1::XOnlyPublicKey, taproot::TapLeafHash,
-};
-use std::str::FromStr;
+use bitcoin::{Address, Psbt, Transaction};
 
 fn policies(config: &VaultConfig) -> Result<(Scripts, VaultPolicy, ControllerPolicy)> {
     config.validate_public_policy()?;
@@ -37,11 +34,7 @@ fn policies(config: &VaultConfig) -> Result<(Scripts, VaultPolicy, ControllerPol
     Ok((
         scripts,
         VaultPolicy::from_descriptor_for_network(&config.vault_descriptor, network)?,
-        ControllerPolicy::new_for_network(
-            XOnlyPublicKey::from_str(&config.phone_vault_pubkey)?,
-            XOnlyPublicKey::from_str(&config.hww_vault_pubkey)?,
-            network,
-        )?,
+        ControllerPolicy::for_config(config)?,
     ))
 }
 
@@ -100,15 +93,16 @@ pub fn finalize(config: &VaultConfig, approval: &OfflineActionApproval) -> Resul
     {
         bail!("offline action does not match the accepted vault");
     }
-    let (_, vault, controller) = policies(config)?;
-    let (_, spend, leaf) = protocol::protocol(request.build(&mut SoftwareCrypto::new()))?;
+    let (scripts, vault, controller) = policies(config)?;
+    let (_, spend, _) = protocol::protocol(request.build(&mut SoftwareCrypto::new()))?;
     let mut psbt = spend_psbt(&spend, &vault, &controller)?;
-    attach_signatures(
+    attach_signer_signatures(
         &mut psbt,
         &(0..spend.transaction.input.len()).collect::<Vec<_>>(),
-        XOnlyPublicKey::from_str(&config.hww_vault_pubkey)?,
-        TapLeafHash::from_byte_array(leaf),
+        &scripts,
+        spend.spends[0],
         &approval.signatures,
+        &approval.shrincs_signatures,
     )
     .context("offline action approval contains an invalid signature")?;
     finalize_vault_psbt(psbt)
@@ -119,9 +113,9 @@ pub fn phone_revocation(
     config: &VaultConfig,
     connectors: &[VaultUtxo],
     destination: &Address,
-    phone: &DeviceKeys,
+    phone: cosigning::Phone<'_>,
 ) -> Result<Transaction> {
-    if phone.vault_pubkey.to_string() != config.phone_vault_pubkey {
+    if phone.keys.vault_pubkey.to_string() != config.phone_vault_pubkey {
         bail!("revocation key is not this vault's phone");
     }
     let (scripts, vault, controller) = policies(config)?;
@@ -142,11 +136,9 @@ pub fn phone_revocation(
     ))
     .context("controller revocation would create dust change")?;
     let mut psbt = spend_psbt(&spend, &vault, &controller)?;
-    sign_controller_psbt_inputs(
+    phone.sign_connectors(
         &mut psbt,
         &controller,
-        ControllerPath::Phone,
-        &phone.vault_keypair,
         &(0..spend.transaction.input.len()).collect::<Vec<_>>(),
     )?;
     finalize_vault_psbt(psbt)

@@ -3,9 +3,7 @@
 
 use crate::{
     ceremony::Schedule,
-    transactions::{
-        attach_key_path_signatures, finalize_vault_psbt, protocol_psbt, sign_vault_psbt,
-    },
+    transactions::{attach_joint_signatures, finalize_vault_psbt, protocol_psbt, sign_vault_psbt},
 };
 use anyhow::{Context, Result, bail};
 use anzen_chain::{Blockchain, ChainTip};
@@ -23,9 +21,9 @@ use anzen_protocol::{
     tx,
     wire::{self, SweepApproval, SweepRequest},
 };
-use bitcoin::{Address, Psbt, Transaction, Txid, key::Secp256k1, secp256k1::XOnlyPublicKey};
+use bitcoin::{Address, Psbt, Transaction, Txid, key::Secp256k1};
 use serde::{Deserialize, Serialize};
-use std::{collections::BTreeMap, str::FromStr};
+use std::collections::BTreeMap;
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -126,11 +124,7 @@ fn policies(config: &VaultConfig) -> Result<(Scripts, VaultPolicy, ControllerPol
         &protocol::vault_keys(config)?,
     ))?;
     let vault = VaultPolicy::from_descriptor_for_network(&config.vault_descriptor, network)?;
-    let controller = ControllerPolicy::new_for_network(
-        XOnlyPublicKey::from_str(&config.phone_vault_pubkey)?,
-        XOnlyPublicKey::from_str(&config.hww_vault_pubkey)?,
-        network,
-    )?;
+    let controller = ControllerPolicy::for_config(config)?;
     Ok((scripts, vault, controller))
 }
 
@@ -176,6 +170,10 @@ pub fn sign_single_key_sweep(
     }
     let spend = vault_spend(config, utxos, path, destination)?;
     let (_, vault, controller) = policies(config)?;
+    if vault.shrincs().is_some() {
+        // A SHRINCS key signs only where the record of its signatures is: on the signer itself.
+        bail!("a SHRINCS vault's signer recovers through its own approval, not a copy of its key");
+    }
     let mut psbt = protocol_psbt(
         &spend.transaction,
         &spend.prevouts,
@@ -259,13 +257,16 @@ pub fn finalize_cooperative_sweep(
         .finish(
             &crate::cosigning::spend_jobs(&scripts, &spend)?,
             &request.phone_nonces,
-            &approval.signatures,
+            crate::cosigning::SignerAnswer {
+                musig: &approval.signatures,
+                shrincs: &approval.shrincs_signatures,
+            },
         )
         .context("cooperative sweep approval contains an invalid signature")?;
-    attach_key_path_signatures(
+    attach_joint_signatures(
         &mut psbt,
         &(0..spend.transaction.input.len()).collect::<Vec<_>>(),
-        XOnlyPublicKey::from_slice(&scripts.vault.output.output_key)?,
+        &scripts,
         &signatures,
     )?;
     let transaction = finalize_vault_psbt(psbt)?;

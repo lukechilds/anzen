@@ -118,7 +118,10 @@ pub async fn answer<D: Device>(device: &mut D, message: &Message) -> Result<Mess
                 && let (Some(state), Some(phone)) = (device.state(network).await?, &hello.phone)
             {
                 ensure!(
-                    state.keys.phone == XOnlyKey::from_hex(phone).context("invalid phone key")?,
+                    state.keys.phone
+                        == XOnlyKey::from_hex(phone)
+                            .context("invalid phone key")?
+                            .into(),
                     "This {name} already protects another vault. Forget it in the Anzen app on the {name} first."
                 );
             }
@@ -131,6 +134,8 @@ pub async fn answer<D: Device>(device: &mut D, message: &Message) -> Result<Mess
                     // Anzen's own network names, as stored files use them.
                     network: network.name().to_owned(),
                     vault_pubkey: key.to_hex(),
+                    // Hardware signers hold secp256k1 keys only.
+                    shrincs_pubkey: None,
                 },
             )
         }
@@ -146,13 +151,16 @@ pub async fn answer<D: Device>(device: &mut D, message: &Message) -> Result<Mess
             let network = protocol::config_network(&config)?;
             let keys = protocol::vault_keys(&config)?;
             ensure!(
-                keys.hww == device.identity(network).await?,
+                keys.hww == device.identity(network).await?.into(),
                 "this vault was built for another signer"
             );
             device
                 .pair(&Pair {
                     network,
-                    phone: keys.phone,
+                    phone: *keys
+                        .phone
+                        .secp()
+                        .map_err(|_| anyhow::anyhow!("{name} cannot protect a SHRINCS vault"))?,
                     recovery_locktime: keys.recovery_locktime,
                 })
                 .await?;
@@ -170,6 +178,7 @@ pub async fn answer<D: Device>(device: &mut D, message: &Message) -> Result<Mess
                     version: wire::VERSION,
                     request,
                     signatures,
+                    shrincs_signatures: Vec::new(),
                 },
             )
         }
@@ -182,6 +191,7 @@ pub async fn answer<D: Device>(device: &mut D, message: &Message) -> Result<Mess
                     version: wire::VERSION,
                     request,
                     signatures,
+                    shrincs_signatures: Vec::new(),
                 },
             )
         }
@@ -194,6 +204,7 @@ pub async fn answer<D: Device>(device: &mut D, message: &Message) -> Result<Mess
                     version: wire::VERSION,
                     request,
                     signatures,
+                    shrincs_signatures: Vec::new(),
                 },
             )
         }

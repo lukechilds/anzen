@@ -95,8 +95,8 @@ fn software_keys_sign_as_the_host_signer_does() {
 
         // Joint signatures: byte for byte what the host's MuSig2 produces.
         let keys = VaultKeys {
-            phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-            hww,
+            phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+            hww: hww.into(),
             recovery_locktime: 500_000_000,
         };
         let merkle_root = random();

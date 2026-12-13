@@ -87,14 +87,9 @@ impl WalletApplication {
                 file.vault_key_index,
             )?;
             if vanity.is_some() {
-                let address = VaultPolicy::new_for_network(
-                    phone.vault_pubkey,
-                    XOnlyPublicKey::from_str(&old_config.hww_vault_pubkey)?,
-                    file.recovery_locktime,
-                    network,
-                )?
-                .address
-                .to_string();
+                let address = VaultPolicy::rotated(&old_config, &phone, file.recovery_locktime)?
+                    .address
+                    .to_string();
                 if !address.starts_with(super::super::vanity_address_prefix(network)?) {
                     bail!(
                         "a non-vanity phone rotation is already pending; finish it before starting a vanity rotation"
@@ -114,10 +109,20 @@ impl WalletApplication {
                     )?;
                     (vanity.phone, vanity.recovery_locktime)
                 }
-                None => (
-                    DeviceKeys::generate_for_network(&bitcoin::key::Secp256k1::new(), network)?,
-                    anzen_common::DEFAULT_RECOVERY_LOCKTIME,
-                ),
+                None => {
+                    let phone =
+                        DeviceKeys::generate_for_network(&bitcoin::key::Secp256k1::new(), network)?;
+                    if anzen_common::shrincs::scheme(network)
+                        == anzen_protocol::script::Scheme::Shrincs
+                    {
+                        // A key generated here has never signed: its record starts empty.
+                        anzen_common::shrincs::ShrincsSigner::start_record(
+                            &self.data_dir.join(cosigning::PHONE_DIRECTORY),
+                            &phone,
+                        )?;
+                    }
+                    (phone, anzen_common::DEFAULT_RECOVERY_LOCKTIME)
+                }
             };
             storage::write_json(
                 &pending_key,
@@ -192,13 +197,7 @@ impl WalletApplication {
         addresses: &mut HotWallet,
         previous_complete: impl FnOnce(&[VaultUtxo]) -> Result<bool>,
     ) -> Result<DevicePhoneRotation> {
-        let network = backend.network();
-        let policy = VaultPolicy::new_for_network(
-            new_phone.vault_pubkey,
-            XOnlyPublicKey::from_str(&old_config.hww_vault_pubkey)?,
-            new_recovery_locktime,
-            network,
-        )?;
+        let policy = VaultPolicy::rotated(&old_config, new_phone, new_recovery_locktime)?;
         let new_config = recovery::rotated_config(&old_config, new_phone, &policy)?;
         let inputs = backend.scan_vault(&old_config)?;
         if inputs.is_empty() {
@@ -244,7 +243,7 @@ impl WalletApplication {
                 version: wire::VERSION,
                 network: protocol::config_network(&old_config)?,
                 old_keys: protocol::vault_keys(&old_config)?,
-                new_phone: protocol::key(new_phone.vault_pubkey),
+                new_phone: anzen_common::shrincs::device_key(new_phone)?,
                 new_recovery_locktime,
                 sweep_inputs: protocol::inputs(&inputs),
                 revoke_connectors: protocol::inputs(&connectors),
@@ -365,12 +364,7 @@ impl WalletApplication {
             approval,
             &old_phone,
         )?;
-        let policy = VaultPolicy::new_for_network(
-            new_phone.vault_pubkey,
-            XOnlyPublicKey::from_str(&old_config.hww_vault_pubkey)?,
-            new_recovery_locktime,
-            backend.network(),
-        )?;
+        let policy = VaultPolicy::rotated(old_config, &new_phone, new_recovery_locktime)?;
         let new_config = recovery::rotated_config(old_config, &new_phone, &policy)?;
         if serde_json::to_vec(&new_config)? != serde_json::to_vec(&approval.new_config)? {
             bail!("rotation does not belong to this phone's new keys and hot descriptors");
@@ -444,6 +438,11 @@ impl WalletApplication {
                 kind: "hww-public-key".into(),
                 network: new_config.network.clone(),
                 vault_pubkey: new_config.hww_vault_pubkey.clone(),
+                shrincs_pubkey: protocol::vault_keys(&new_config)?
+                    .hww
+                    .shrincs()
+                    .ok()
+                    .map(|key| key.to_hex()),
             },
         )?;
         storage::write_json(&self.data_dir.join(storage::CONFIG_FILE), &new_config)?;

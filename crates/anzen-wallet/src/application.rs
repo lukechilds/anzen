@@ -611,6 +611,10 @@ impl WalletApplication {
             kind: "phone-public-key".into(),
             network: network_name(phone.network).into(),
             vault_pubkey: phone.vault_pubkey.to_string(),
+            shrincs_pubkey: anzen_common::shrincs::device_key(&phone)?
+                .shrincs()
+                .ok()
+                .map(|key| key.to_hex()),
         })
     }
 

@@ -89,8 +89,8 @@ fn hardware_musig_answers_exactly_as_the_host_implementation() {
             Keypair::new(&secp, &mut thread_rng()),
         );
         let keys = VaultKeys {
-            phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-            hww: XOnlyKey(signer.x_only_public_key().0.serialize()),
+            phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+            hww: XOnlyKey(signer.x_only_public_key().0.serialize()).into(),
             recovery_locktime: 500_000_000,
         };
         odd_keys += usize::from(signer.public_key().serialize()[0] == 0x03);
@@ -142,8 +142,8 @@ fn hardware_musig_refuses_another_vault_and_invalid_nonces() {
         Keypair::new(&secp, &mut thread_rng()),
     );
     let keys = VaultKeys {
-        phone: XOnlyKey(phone.x_only_public_key().0.serialize()),
-        hww: XOnlyKey(signer.x_only_public_key().0.serialize()),
+        phone: XOnlyKey(phone.x_only_public_key().0.serialize()).into(),
+        hww: XOnlyKey(signer.x_only_public_key().0.serialize()).into(),
         recovery_locktime: 500_000_000,
     };
     let (merkle_root, message, phone_nonce) = (random(), random(), random_nonce());

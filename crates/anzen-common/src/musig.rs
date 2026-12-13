@@ -25,6 +25,7 @@ use sha2::{Digest, Sha256};
 /// Key aggregation with the vault's Taproot tweak: the context of every joint signature.
 pub fn context(keys: &VaultKeys, merkle_root: &[u8; 32]) -> Result<KeyAggContext> {
     let points = sorted_keys(keys)
+        .map_err(|error| anyhow!("{error}"))?
         .iter()
         .map(|key| Point::from_slice(key).map_err(|_| anyhow!("invalid vault key")))
         .collect::<Result<Vec<_>>>()?;
@@ -201,8 +202,10 @@ fn verify(
     keys: &VaultKeys,
     message: &[u8; 32],
 ) -> Result<()> {
-    let signer_key =
-        Point::from_slice(&plain_key(&keys.hww)).map_err(|_| anyhow!("invalid key"))?;
+    let signer_key = Point::from_slice(&plain_key(
+        keys.hww.secp().map_err(|error| anyhow!("{error}"))?,
+    ))
+    .map_err(|_| anyhow!("invalid key"))?;
     musig2::verify_partial(
         context,
         signer_partial,
@@ -278,8 +281,8 @@ mod tests {
         };
         (
             VaultKeys {
-                phone: key(&phone),
-                hww: key(&hww),
+                phone: key(&phone).into(),
+                hww: key(&hww).into(),
                 recovery_locktime: crate::DEFAULT_RECOVERY_LOCKTIME,
             },
             phone.secret_bytes(),

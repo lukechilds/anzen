@@ -16,6 +16,7 @@ pub mod outbox;
 pub mod policy;
 pub mod protocol;
 pub mod recovery_bundle;
+pub mod shrincs;
 pub mod storage;
 pub mod types;
 

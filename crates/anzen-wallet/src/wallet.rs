@@ -109,11 +109,13 @@ impl HotWallet {
             .descriptor(KeychainKind::Internal, Some(internal.clone()))
             .extract_keys()
             .check_network(keys.network)
+            .check_genesis_hash(anzen_common::shrincs::genesis_hash(keys.network))
             .load_wallet(&mut db)?
         {
             Some(wallet) => wallet,
             None => Wallet::create(external, internal)
                 .network(keys.network)
+                .genesis_hash(anzen_common::shrincs::genesis_hash(keys.network))
                 .create_wallet(&mut db)?,
         };
         #[cfg(feature = "native")]

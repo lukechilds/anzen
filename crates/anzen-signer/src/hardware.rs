@@ -114,6 +114,7 @@ pub fn network_code(network: Network) -> u8 {
         Network::Mainnet => 0,
         Network::Mutinynet => 1,
         Network::Regtest => 2,
+        Network::Shrincsnet => 3,
     }
 }
 
@@ -122,6 +123,7 @@ pub fn network_from_code(code: u8) -> Option<Network> {
         0 => Network::Mainnet,
         1 => Network::Mutinynet,
         2 => Network::Regtest,
+        3 => Network::Shrincsnet,
         _ => return None,
     })
 }

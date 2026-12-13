@@ -15,8 +15,8 @@ fn request(inputs: u8, allowances: u8) -> PolicyRequest {
         version: VERSION,
         network: Network::Regtest,
         keys: VaultKeys {
-            phone: XOnlyKey([0x11; 32]),
-            hww: XOnlyKey([0x22; 32]),
+            phone: XOnlyKey([0x11; 32]).into(),
+            hww: XOnlyKey([0x22; 32]).into(),
             recovery_locktime: 500_000_000,
         },
         vault_inputs: (0..inputs)

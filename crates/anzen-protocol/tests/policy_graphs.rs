@@ -90,8 +90,12 @@ fn protocol_reproduces_every_recorded_phone_graph() {
         document["keys"]["recovery_locktime"] = DEFAULT_RECOVERY_LOCKTIME.into();
     }
     let keys = VaultKeys {
-        phone: XOnlyKey::from_hex(document["keys"]["phone"].as_str().unwrap()).unwrap(),
-        hww: XOnlyKey::from_hex(document["keys"]["hww"].as_str().unwrap()).unwrap(),
+        phone: XOnlyKey::from_hex(document["keys"]["phone"].as_str().unwrap())
+            .unwrap()
+            .into(),
+        hww: XOnlyKey::from_hex(document["keys"]["hww"].as_str().unwrap())
+            .unwrap()
+            .into(),
         recovery_locktime: document["keys"]["recovery_locktime"].as_u64().unwrap() as u32,
     };
     let scripts = Scripts::new(&mut crypto, &keys).unwrap();

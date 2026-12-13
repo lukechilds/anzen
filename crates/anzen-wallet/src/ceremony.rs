@@ -7,13 +7,13 @@
 
 use crate::{
     cosigning,
-    transactions::{attach_key_path_signatures, protocol_psbt, sign_controller_psbt_inputs},
+    transactions::{attach_joint_signatures, check_inputs_finalize, protocol_psbt},
 };
 use anyhow::{Context, Result, bail};
 use anzen_common::{
     crypto::EncryptedBlob,
     keys::DeviceKeys,
-    policy::{ControllerPath, ControllerPolicy, VaultPolicy},
+    policy::{ControllerPolicy, VaultPolicy},
     protocol::{self, SoftwareCrypto},
     storage::VaultConfig,
     types::VaultUtxo,
@@ -24,10 +24,8 @@ use anzen_protocol::{
     script::Scripts,
     wire::{self, PolicyApproval, PolicyRequest},
 };
-use bitcoin::{Address, OutPoint, Psbt, secp256k1::XOnlyPublicKey};
-use miniscript::psbt::PsbtExt;
+use bitcoin::{Address, OutPoint, Psbt};
 use serde::{Deserialize, Serialize};
-use std::str::FromStr;
 
 pub const SCHEDULE_FILE: &str = "phone/schedule.json";
 
@@ -217,7 +215,12 @@ impl ApprovedPolicy {
         let mut crypto = SoftwareCrypto::new();
         let (scripts, graph) = protocol::protocol(request.build(&mut crypto))?;
         let jobs = protocol::protocol(graph.cooperative_signing_jobs(&mut crypto))?;
-        if jobs.len() != approval.signatures.len() {
+        if jobs.len()
+            != approval
+                .signatures
+                .len()
+                .max(approval.shrincs_signatures.len())
+        {
             bail!("policy approval does not sign every presigned transaction");
         }
         let network = config.bitcoin_network()?;
@@ -225,20 +228,21 @@ impl ApprovedPolicy {
         if vault.address.script_pubkey().as_bytes() != scripts.vault.script_pubkey {
             bail!("protocol and descriptor disagree on the vault script");
         }
-        let hww = XOnlyPublicKey::from_str(&config.hww_vault_pubkey)?;
-        let controller = ControllerPolicy::new_for_network(phone.vault_pubkey, hww, network)?;
-        let output_key = XOnlyPublicKey::from_slice(&scripts.vault.output.output_key)?;
-        let signatures = cosigning::Phone {
+        let controller = ControllerPolicy::for_config(config)?;
+        let phone = cosigning::Phone {
             data_dir,
             keys: phone,
-        }
-        .finish(
-            &cosigning::policy_jobs(&scripts, &graph)?,
-            &request.phone_nonces,
-            &approval.signatures,
-        )
-        .context("signer approval contains an invalid signature")?;
-        let secp = bitcoin::key::Secp256k1::verification_only();
+        };
+        let signatures = phone
+            .finish(
+                &cosigning::policy_jobs(&scripts, &graph)?,
+                &request.phone_nonces,
+                cosigning::SignerAnswer {
+                    musig: &approval.signatures,
+                    shrincs: &approval.shrincs_signatures,
+                },
+            )
+            .context("signer approval contains an invalid signature")?;
         let mut psbts = Vec::new();
         for (index, transaction) in graph.transactions().into_iter().enumerate() {
             let mut psbt = protocol_psbt(
@@ -249,32 +253,21 @@ impl ApprovedPolicy {
                 &controller,
             )?;
             let vault_inputs = transaction.vault_input_indexes().collect::<Vec<_>>();
-            let (signed_inputs, signed): (Vec<usize>, Vec<[u8; 64]>) = jobs
+            let (signed_inputs, signed): (Vec<usize>, Vec<_>) = jobs
                 .iter()
                 .zip(&signatures)
                 .filter(|(job, _)| job.transaction == index)
-                .map(|(job, signature)| (job.input, *signature))
+                .map(|(job, signature)| (job.input, signature.clone()))
                 .unzip();
-            attach_key_path_signatures(&mut psbt, &signed_inputs, output_key, &signed)?;
+            attach_joint_signatures(&mut psbt, &signed_inputs, &scripts, &signed)?;
             let mut finalize = vault_inputs.clone();
             if index == 0 {
                 // The rollover consumes the previous epoch's connectors immediately.
                 let controllers = transaction.controller_input_indexes().collect::<Vec<_>>();
-                sign_controller_psbt_inputs(
-                    &mut psbt,
-                    &controller,
-                    ControllerPath::Phone,
-                    &phone.vault_keypair,
-                    &controllers,
-                )?;
+                phone.sign_connectors(&mut psbt, &controller, &controllers)?;
                 finalize.extend(controllers);
             }
-            let mut trial = psbt.clone();
-            for input in finalize {
-                trial.finalize_inp_mut(&secp, input).map_err(|error| {
-                    anyhow::anyhow!("policy input {input} cannot finalize: {error:?}")
-                })?;
-            }
+            check_inputs_finalize(&psbt, &finalize)?;
             psbts.push(psbt);
         }
         Ok(Self {

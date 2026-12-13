@@ -18,6 +18,7 @@ anzen-common = { path = "crates/anzen-common" }
 anzen-protocol = { path = "crates/anzen-protocol" }
 anzen-signer = { path = "crates/anzen-signer" }
 anzen-signer-app = { path = "crates/anzen-signer-app" }
+anzen-shrincs = { path = "crates/anzen-shrincs" }
 anzen-storage = { path = "crates/anzen-storage" }
 anzen-vanity = { path = "crates/anzen-vanity", default-features = false }
 anzen-wallet = { path = "crates/anzen-wallet", default-features = false }
@@ -50,6 +51,14 @@ tungstenite = { version = "0.27", default-features = false, features = ["handsha
 wasm-bindgen = "=0.2.126"
 webpki-roots = "1.0"
 zeroize = { version = "1.8", features = ["derive"] }
+
+# SHRINCS signs by hashing: a signature recomputes its whole tree of one-time keys, about half a
+# million SHA-256 compressions. Unoptimized, each takes over a second, and a policy needs dozens.
+[profile.dev.package.anzen-shrincs]
+opt-level = 3
+
+[profile.dev.package.bitcoin_hashes]
+opt-level = 3
 
 [profile.release]
 lto = "thin"

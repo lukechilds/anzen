@@ -29,19 +29,22 @@
 //!    twice, so hosts keep the data directory out of device backups: the iOS host marks it
 //!    excluded from backup and the Android host uses `noBackupFilesDir`.
 
+use crate::transactions::JointSignature;
 use anyhow::{Context, Result, bail, ensure};
 use anzen_common::{
     keys::DeviceKeys,
     musig,
+    policy::{ControllerPath, ControllerPolicy},
     protocol::{self, SoftwareCrypto, key},
+    shrincs::ShrincsSigner,
     storage::{self, fs::StoragePath},
 };
 use anzen_protocol::{
     hex,
     policy::PolicyGraph,
-    script::{Scripts, VaultKeys},
+    script::{Scheme, Scripts, VaultKeys},
     spend::Spend,
-    wire::{CooperativeSignature, PubNonce},
+    wire::{CooperativeSignature, PubNonce, ShrincsSignature},
 };
 use bitcoin::hashes::{Hash, sha256};
 use serde::{Deserialize, Serialize};
@@ -192,22 +195,123 @@ pub struct Phone<'a> {
     pub keys: &'a DeviceKeys,
 }
 
+/// The signer's answer for the vault inputs both devices sign: its halves of joint MuSig2
+/// signatures, or, for a SHRINCS vault, its own signatures.
+#[derive(Clone, Copy)]
+pub struct SignerAnswer<'a> {
+    pub musig: &'a [CooperativeSignature],
+    pub shrincs: &'a [ShrincsSignature],
+}
+
 impl Phone<'_> {
+    /// The phone's nonces for these joint signatures. A SHRINCS vault has no joint signatures:
+    /// the phone signs for itself in [`Self::finish`], and there is nothing to start.
     pub fn start(&self, jobs: &[Job]) -> Result<Vec<PubNonce>> {
+        if scheme(jobs)? == Scheme::Shrincs {
+            // Fail now, not after the signer approved, if this phone's key cannot sign.
+            let remaining = self.shrincs()?.remaining()?;
+            ensure!(
+                remaining >= jobs.len() as u64,
+                "this phone's SHRINCS key has {remaining} signatures left and this needs {}",
+                jobs.len()
+            );
+            return Ok(Vec::new());
+        }
         start(self.data_dir, &[self.keys], jobs)
     }
 
+    /// Check the signer's answer and finish every signature both devices owe.
     pub fn finish(
         &self,
         jobs: &[Job],
         nonces: &[PubNonce],
-        signer: &[CooperativeSignature],
-    ) -> Result<Vec<[u8; 64]>> {
-        finish(self.data_dir, &[self.keys], jobs, nonces, signer)
+        signer: SignerAnswer<'_>,
+    ) -> Result<Vec<JointSignature>> {
+        if scheme(jobs)? == Scheme::Shrincs {
+            ensure!(
+                nonces.is_empty() && signer.musig.is_empty() && signer.shrincs.len() == jobs.len(),
+                "the signer did not answer every signature"
+            );
+            // Verify everything the signer sent before using up any of the phone's one-time keys.
+            for (job, signature) in jobs.iter().zip(signer.shrincs) {
+                let hww = protocol::protocol(job.keys.hww.shrincs())?;
+                anzen_common::shrincs::verify(hww, &job.message, &signature.0)?;
+            }
+            let phone = self.shrincs()?;
+            ensure!(
+                jobs.iter()
+                    .all(|job| job.keys.phone == phone.public_key().into()),
+                "this phone does not hold the key for that vault"
+            );
+            return jobs
+                .iter()
+                .zip(signer.shrincs)
+                .map(|(job, signature)| {
+                    Ok(JointSignature::Shrincs {
+                        phone: phone.sign(&job.message)?,
+                        hww: signature.0.clone(),
+                    })
+                })
+                .collect();
+        }
+        ensure!(
+            signer.shrincs.is_empty(),
+            "a Taproot vault's approval carries no SHRINCS signatures"
+        );
+        Ok(
+            finish(self.data_dir, &[self.keys], jobs, nonces, signer.musig)?
+                .into_iter()
+                .map(JointSignature::Key)
+                .collect(),
+        )
+    }
+
+    /// This phone's SHRINCS key with the record of its signatures.
+    pub fn shrincs(&self) -> Result<ShrincsSigner> {
+        ShrincsSigner::open(&self.data_dir.join(PHONE_DIRECTORY), self.keys)
+    }
+
+    /// Sign connector inputs as the phone: through the key path of a Taproot vault's connectors,
+    /// or the phone's leaf of a SHRINCS vault's.
+    pub fn sign_connectors(
+        &self,
+        psbt: &mut bitcoin::Psbt,
+        controller: &ControllerPolicy,
+        input_indexes: &[usize],
+    ) -> Result<()> {
+        if controller.shrincs().is_some() {
+            return crate::transactions::shrincs::sign(psbt, &self.shrincs()?, input_indexes);
+        }
+        crate::transactions::sign_controller_psbt_inputs(
+            psbt,
+            controller,
+            ControllerPath::Phone,
+            &self.keys.vault_keypair,
+            input_indexes,
+        )
     }
 }
 
-/// The joint signatures of every vault input of a policy graph, in signing-job order.
+/// The phone's own directory, where the record of its SHRINCS signatures lives.
+pub const PHONE_DIRECTORY: &str = "phone";
+
+/// The kind of vault these jobs sign for. One request never mixes kinds.
+fn scheme(jobs: &[Job]) -> Result<Scheme> {
+    let first = jobs
+        .first()
+        .context("a signing session needs at least one joint signature")?;
+    let scheme = protocol::protocol(first.keys.scheme())?;
+    for job in jobs {
+        ensure!(
+            protocol::protocol(job.keys.scheme())? == scheme,
+            "one request cannot sign for two kinds of vault"
+        );
+    }
+    Ok(scheme)
+}
+
+/// One joint signature for each vault input of `graph`, in
+/// [`PolicyGraph::cooperative_signing_jobs`] order.
 pub fn policy_jobs(scripts: &Scripts, graph: &PolicyGraph) -> Result<Vec<Job>> {
     let jobs = protocol::protocol(graph.cooperative_signing_jobs(&mut SoftwareCrypto::new()))?;
     Ok(jobs
@@ -216,9 +320,9 @@ pub fn policy_jobs(scripts: &Scripts, graph: &PolicyGraph) -> Result<Vec<Job>> {
         .collect())
 }
 
-/// The joint signatures of every input of a cooperative spend.
+/// One joint signature for each input of a cooperative vault spend.
 pub fn spend_jobs(scripts: &Scripts, spend: &Spend) -> Result<Vec<Job>> {
-    let messages = protocol::protocol(spend.key_path_sighashes(&mut SoftwareCrypto::new()))?;
+    let messages = protocol::protocol(spend.messages(&mut SoftwareCrypto::new()))?;
     Ok(messages
         .into_iter()
         .map(|message| vault_job(scripts, message))
@@ -237,7 +341,7 @@ fn phone_for<'a>(phones: &[&'a DeviceKeys], job: &Job) -> Result<&'a DeviceKeys>
     phones
         .iter()
         .copied()
-        .find(|phone| key(phone.vault_pubkey) == job.keys.phone)
+        .find(|phone| job.keys.phone == key(phone.vault_pubkey).into())
         .context("this phone does not hold the key for that vault")
 }
 
@@ -282,8 +386,8 @@ mod tests {
         let phone = DeviceKeys::generate(&secp).unwrap();
         let hww = DeviceKeys::generate(&secp).unwrap();
         let keys = VaultKeys {
-            phone: key(phone.vault_pubkey),
-            hww: key(hww.vault_pubkey),
+            phone: key(phone.vault_pubkey).into(),
+            hww: key(hww.vault_pubkey).into(),
             recovery_locktime: anzen_common::DEFAULT_RECOVERY_LOCKTIME,
         };
         let root = Scripts::new(&mut SoftwareCrypto::new(), &keys)

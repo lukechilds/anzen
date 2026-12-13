@@ -23,16 +23,18 @@ pub fn plain_key(key: &XOnlyKey) -> [u8; 33] {
     plain
 }
 
-/// Both keys in BIP327 `KeySort` order, the order they are aggregated in.
-pub fn sorted_keys(keys: &VaultKeys) -> [[u8; 33]; 2] {
-    let mut sorted = [plain_key(&keys.phone), plain_key(&keys.hww)];
+/// Both keys in BIP327 `KeySort` order, the order they are aggregated in. Only a Taproot vault's
+/// keys aggregate.
+pub fn sorted_keys(keys: &VaultKeys) -> Result<[[u8; 33]; 2]> {
+    let (phone, hww) = keys.secp()?;
+    let mut sorted = [plain_key(phone), plain_key(hww)];
     sorted.sort();
-    sorted
+    Ok(sorted)
 }
 
 /// The x-only aggregate of both keys, before the Taproot tweak: the vault's internal key.
 pub fn aggregate_key<C: Crypto + ?Sized>(crypto: &mut C, keys: &VaultKeys) -> Result<[u8; 32]> {
-    let [first, second] = sorted_keys(keys);
+    let [first, second] = sorted_keys(keys)?;
     if first == second {
         return Err(Error::InvalidKey);
     }

@@ -26,8 +26,8 @@ fn keys_from_descriptors(controller: &str, vault: &str) -> VaultKeys {
     let hww = &controller.split("pk(").nth(1).unwrap()[..64];
     let locktime = vault.split("after(").nth(1).unwrap();
     VaultKeys {
-        phone: XOnlyKey::from_hex(phone).unwrap(),
-        hww: XOnlyKey::from_hex(hww).unwrap(),
+        phone: XOnlyKey::from_hex(phone).unwrap().into(),
+        hww: XOnlyKey::from_hex(hww).unwrap().into(),
         recovery_locktime: locktime[..locktime.find(')').unwrap()].parse().unwrap(),
     }
 }

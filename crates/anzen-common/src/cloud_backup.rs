@@ -87,7 +87,9 @@ impl RecoveryPayload {
         let policy = VaultPolicy::from_descriptor_for_network(&self.vault_descriptor, network)?;
         let recovery_locktime = policy.recovery_locktime()?;
         let mut keys = std::collections::BTreeSet::new();
-        policy.descriptor.for_each_key(|key| {
+        // A SHRINCS vault's policy does not name the signer's secp256k1 key, so a backup alone
+        // cannot rebuild its configuration.
+        policy.descriptor()?.for_each_key(|key| {
             keys.insert(key.to_string());
             true
         });
@@ -326,7 +328,7 @@ mod tests {
         let weakened =
             VaultPolicy::from_descriptor_for_network(&modified, bitcoin::Network::Regtest).unwrap();
         let mut wrong_policy = recovered.clone();
-        wrong_policy.vault_descriptor = weakened.descriptor.to_string();
+        wrong_policy.vault_descriptor = weakened.descriptor_string();
         wrong_policy.vault_address = weakened.address.to_string();
         assert!(wrong_policy.recovery_config().is_err());
     }

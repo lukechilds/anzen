@@ -70,6 +70,20 @@ pub fn verify_signer_approval(config: &VaultConfig, approval: &PolicyApproval) -
     let mut crypto = SoftwareCrypto::new();
     let (scripts, graph) = protocol::protocol(request.build(&mut crypto))?;
     let jobs = protocol::protocol(graph.cooperative_signing_jobs(&mut crypto))?;
+    if let Ok(hww) = request.keys.hww.shrincs() {
+        // A SHRINCS vault's signer signs each transaction itself, with no nonces from the phone.
+        if jobs.len() != approval.shrincs_signatures.len()
+            || !approval.signatures.is_empty()
+            || !request.phone_nonces.is_empty()
+        {
+            bail!("signed policy does not cover every presigned transaction");
+        }
+        for (job, signature) in jobs.iter().zip(&approval.shrincs_signatures) {
+            super::shrincs::verify(hww, &job.sighash, &signature.0)
+                .context("signed policy contains an invalid HWW signature")?;
+        }
+        return Ok(());
+    }
     if jobs.len() != approval.signatures.len() || jobs.len() != request.phone_nonces.len() {
         bail!("signed policy does not cover every presigned transaction");
     }

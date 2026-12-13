@@ -28,8 +28,11 @@ impl SignerApplication {
         let (config, state) = self.paired_state()?;
         let hww = self.keys()?;
         let review = protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww))
-                .review_offline_action(&state, request),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .review_offline_action(&state, request),
         )?;
         let pending = PendingAction {
             state,
@@ -58,8 +61,11 @@ impl SignerApplication {
         }
         let hww = self.keys()?;
         protocol::protocol(
-            Signer::new(&mut SoftwareCrypto::new(), &mut SoftwareKeys(&hww))
-                .approve_offline_action(&state, &pending.request),
+            Signer::new(
+                &mut SoftwareCrypto::new(),
+                &mut SoftwareKeys::new(&hww, &self.data_dir),
+            )
+            .approve_offline_action(&state, &pending.request),
         )
     }
 

@@ -108,7 +108,7 @@ use crate::{
 };
 use anyhow::{Context, Result, bail};
 use anzen_chain::Blockchain;
-use anzen_common::policy::{ControllerPath, ControllerPolicy, VaultAddressTemplate};
+use anzen_common::policy::{ControllerPolicy, VaultAddressTemplate};
 use anzen_protocol::wire::{PolicyApproval, PolicyRequest, SweepApproval, SweepRequest};
 use bitcoin::{Address, Amount, Network, OutPoint, Psbt, TxOut, Txid, key::Secp256k1};
 use std::{
@@ -122,7 +122,7 @@ use std::{
     thread,
 };
 
-use crate::transactions::{finalize_vault_psbt, sign_controller_psbt_inputs};
+use crate::transactions::finalize_vault_psbt;
 use anzen_common::{
     DEFAULT_RECOVERY_LOCKTIME,
     keys::DeviceKeys,
@@ -618,6 +618,14 @@ fn persist_phone(
     let mut wallet = HotWallet::open_or_create(data_dir)?;
     if generated {
         wallet.mark_fresh()?;
+        if anzen_common::shrincs::scheme(network) == anzen_protocol::script::Scheme::Shrincs {
+            // And only a key generated here has never signed: its record starts empty. An
+            // imported SHRINCS key has no record, and refuses to sign.
+            anzen_common::shrincs::ShrincsSigner::start_record(
+                &data_dir.join(cosigning::PHONE_DIRECTORY),
+                phone,
+            )?;
+        }
     }
     Ok(InitializedDevice {
         mnemonic,
@@ -964,13 +972,11 @@ fn broadcast_emergency_transaction(
     ensure_connector_input(&psbt, connector)?;
     let controller = controller_policy(config)?;
     validate_schedule_controller(schedule, &controller)?;
-    sign_controller_psbt_inputs(
-        &mut psbt,
-        &controller,
-        ControllerPath::Phone,
-        &phone.vault_keypair,
-        &[1],
-    )?;
+    cosigning::Phone {
+        data_dir,
+        keys: phone,
+    }
+    .sign_connectors(&mut psbt, &controller, &[1])?;
     let transaction = finalize_vault_psbt(psbt)?;
     let broadcast_txid = backend
         .broadcast(&transaction)
@@ -1021,13 +1027,11 @@ pub fn broadcast_monthly(
     ensure_connector_input(&psbt, &entry.connector)?;
     let controller = controller_policy(&config)?;
     validate_schedule_controller(&schedule, &controller)?;
-    sign_controller_psbt_inputs(
-        &mut psbt,
-        &controller,
-        ControllerPath::Phone,
-        &phone.vault_keypair,
-        &[1],
-    )?;
+    cosigning::Phone {
+        data_dir,
+        keys: &phone,
+    }
+    .sign_connectors(&mut psbt, &controller, &[1])?;
     let transaction = finalize_vault_psbt(psbt)?;
     let transaction_txid = backend
         .broadcast(&transaction)
@@ -1055,8 +1059,15 @@ fn revoke_connector_to_phone(
         // acceptance, rather than this local placeholder, determines whether that state is live.
         confirmation_height: 0,
     };
-    let transaction =
-        offline_action::phone_revocation(config, &[connector_utxo], &destination, phone)?;
+    let transaction = offline_action::phone_revocation(
+        config,
+        &[connector_utxo],
+        &destination,
+        cosigning::Phone {
+            data_dir,
+            keys: phone,
+        },
+    )?;
     let txid = transaction.compute_txid();
     let broadcast_txid = backend
         .broadcast(&transaction)
@@ -1087,11 +1098,7 @@ fn ensure_connector_input(psbt: &Psbt, connector: &ceremony::ConnectorState) -> 
 }
 
 fn controller_policy(config: &VaultConfig) -> Result<ControllerPolicy> {
-    let phone = bitcoin::secp256k1::XOnlyPublicKey::from_str(&config.phone_vault_pubkey)
-        .context("invalid configured phone vault key")?;
-    let hww = bitcoin::secp256k1::XOnlyPublicKey::from_str(&config.hww_vault_pubkey)
-        .context("invalid configured HWW vault key")?;
-    ControllerPolicy::new_for_network(phone, hww, config.bitcoin_network()?)
+    ControllerPolicy::for_config(config)
 }
 
 fn validate_schedule_controller(schedule: &Schedule, controller: &ControllerPolicy) -> Result<()> {
@@ -1367,6 +1374,7 @@ mod tests {
                 kind: "hww-public-key".to_owned(),
                 network: network_name(network).to_owned(),
                 vault_pubkey: hww.vault_pubkey.to_string(),
+                shrincs_pubkey: None,
             },
         )
         .unwrap();

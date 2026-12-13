@@ -34,8 +34,8 @@ fn random_keys() -> VaultKeys {
     };
     let span = RECOVERY_LOCKTIMES.end - RECOVERY_LOCKTIMES.start;
     VaultKeys {
-        phone: key(),
-        hww: key(),
+        phone: key().into(),
+        hww: key().into(),
         recovery_locktime: RECOVERY_LOCKTIMES.start + thread_rng().next_u32() % span,
     }
 }
@@ -44,7 +44,7 @@ fn random_keys() -> VaultKeys {
 /// MuSig2 implementation rather than the protocol's own.
 fn musig_context(keys: &VaultKeys) -> musig2::KeyAggContext {
     let mut points = [keys.phone, keys.hww]
-        .map(|key| musig2::secp::Point::lift_x(key.0).unwrap())
+        .map(|key| musig2::secp::Point::lift_x(key.secp().unwrap().0).unwrap())
         .to_vec();
     points.sort_by_key(|point| point.serialize());
     musig2::KeyAggContext::new(points).unwrap()
@@ -121,8 +121,12 @@ fn witness_for(keys: &VaultKeys, path: SpendPath) -> Witness {
         .map(|(leaf_depth, miniscript)| (leaf_depth, miniscript.encode()))
         .find(|(leaf_depth, script)| {
             *leaf_depth == depth
-                && target_key
-                    .is_none_or(|key| script.as_bytes().windows(32).any(|window| window == key.0))
+                && target_key.is_none_or(|key| {
+                    script
+                        .as_bytes()
+                        .windows(32)
+                        .any(|window| window == key.as_bytes())
+                })
                 && delay.is_none_or(|delay: i64| {
                     let push = bitcoin::script::Builder::new()
                         .push_int(delay)
@@ -501,8 +505,8 @@ fn the_internal_key_is_the_bip327_aggregate_and_joint_signatures_verify() {
         };
         let (phone, hww) = (secret(), secret());
         let keys = VaultKeys {
-            phone: XOnlyKey(phone.base_point_mul().serialize_xonly()),
-            hww: XOnlyKey(hww.base_point_mul().serialize_xonly()),
+            phone: XOnlyKey(phone.base_point_mul().serialize_xonly()).into(),
+            hww: XOnlyKey(hww.base_point_mul().serialize_xonly()).into(),
             recovery_locktime: DEFAULT_RECOVERY_LOCKTIME,
         };
         let scripts = Scripts::new(&mut crypto, &keys).unwrap();
