@@ -51,7 +51,10 @@ public final class AnzenRuntimeModule: Module {
           try settings.withCString { settingsPointer in
             try command.withCString { commandPointer in
               try key.withUnsafeBytes { keyBytes in
-                guard let pointer = anzen_mobile_execute(rootPointer, rolePointer, keyBytes.bindMemory(to: UInt8.self).baseAddress, settingsPointer, commandPointer) else {
+                // The wallet's keys are also saved in iCloud Keychain (KeyBackup.swift). Rust uses
+                // that store only for the wallet: a signer's key stays on this device.
+                guard let pointer = anzen_mobile_execute_with_platform(rootPointer, rolePointer, keyBytes.bindMemory(to: UInt8.self).baseAddress, settingsPointer, commandPointer,
+                  anzenKeyBackupCall, anzenKeyBackupFree) else {
                   throw self.failure("Rust returned no response")
                 }
                 defer { anzen_mobile_free(pointer) }

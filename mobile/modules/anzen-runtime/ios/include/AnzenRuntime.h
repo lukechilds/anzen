@@ -6,6 +6,14 @@
 // envelope is owned by Rust and must be released once with anzen_mobile_free.
 char *anzen_mobile_execute(const char *root, const char *role, const uint8_t *key,
                            const char *settings, const char *command);
+// anzen_mobile_execute, with the platform's store of saved keys for the wallet to use. call
+// takes a JSON request ({"method":"add","name":..,"record":..}, {"method":"list"} or
+// {"method":"read","name":..}) and returns a JSON envelope ({"ok":..} or {"error":..}) that it
+// owns until Rust hands it back through free. Either may be null: the wallet then has no store.
+char *anzen_mobile_execute_with_platform(const char *root, const char *role, const uint8_t *key,
+                                         const char *settings, const char *command,
+                                         char *(*call)(const char *request),
+                                         void (*free)(char *response));
 // Live updates: request is {"method":"start"|"targets"|"changes"|"stop", ...}. It never waits
 // for a running command. The returned JSON envelope is released with anzen_mobile_free.
 char *anzen_mobile_watch(const char *settings, const char *request);

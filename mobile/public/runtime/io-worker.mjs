@@ -1,7 +1,8 @@
 import { openDeviceStore } from './storage.mjs';
 import { createElectrumTransport } from './electrum-ws.mjs';
+import { openKeychain } from './keychain.mjs';
 
-let store, config, release, electrum, watching;
+let store, config, release, electrum, watching, keychain;
 const encoder = new TextEncoder();
 function reply(buffer, result) {
   const header = new Int32Array(buffer, 0, 4), body = new Uint8Array(buffer, 16);
@@ -92,10 +93,16 @@ function unwatch() {
 async function handle({ data }) {
   const { buffer } = data;
   try {
-    if (data.type === 'close') { unwatch(); store?.close(); release?.(); self.close(); return; }
+    if (data.type === 'close') { unwatch(); store?.close(); keychain?.then(open => open.close()).catch(() => {}); release?.(); self.close(); return; }
     if (!store) throw new Error('Browser device storage is not ready');
     const call = JSON.parse(data.request);
     if (call.type === 'storage') { reply(buffer, { ok: await store.execute(call.request) }); return; }
+    // The wallet's saved keys (keychain.mjs). A signer's key is never saved anywhere else.
+    if (call.type === 'key_backup') {
+      if (config.role !== 'wallet') throw new Error('A signer has no saved keys');
+      keychain ??= openKeychain(config.capability);
+      reply(buffer, { ok: await (await keychain).execute(call.request) }); return;
+    }
     if (call.type === 'electrum') {
       if (!electrum) throw new Error('Offline signer cannot access chain transport');
       if (config.network === 'bitcoin' && !config.allowMainnet) throw new Error('Browser network is not enabled');

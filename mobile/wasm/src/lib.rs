@@ -1,7 +1,10 @@
 //! Browser bindings only. All wallet/signing behavior stays in the shared role facades.
 
 use anzen_signer_app::application::{SignerApplication, SignerRequest};
-use anzen_wallet::application::{WalletApplication, WalletRequest};
+use anzen_wallet::{
+    api::key_backup,
+    application::{WalletApplication, WalletRequest},
+};
 use serde_json::{Value, json};
 use std::path::PathBuf;
 use wasm_bindgen::prelude::*;
@@ -73,7 +76,14 @@ pub fn execute(role: &str, allow_mainnet: bool, command: &str) -> String {
                 } else {
                     None
                 };
-                app.execute(request, backend.as_deref())
+                // The emulator's stand-in for iCloud Keychain, kept by the browser host.
+                let saved = std::rc::Rc::new(key_backup::JsonKeyBackups(|request: Value| {
+                    anzen_wallet::api::browser::call(&json!({
+                        "type": "key_backup",
+                        "request": request,
+                    }))
+                }));
+                key_backup::with_key_backups(saved, || app.execute(request, backend.as_deref()))
             }
             "signer" => SignerApplication::new(root, allow_mainnet)
                 .execute(serde_json::from_str::<SignerRequest>(command)?),

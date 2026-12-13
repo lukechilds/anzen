@@ -191,6 +191,15 @@ synchronous protected-storage scope authenticates/encrypts JSON under the device
 with ChaCha20-Poly1305. Calls fail closed on a missing/wrong key, malformed ciphertext,
 or unexpected plaintext. No automatic key replacement is attempted for existing state.
 
+That storage key never leaves its device, so it is not what brings a lost phone's wallet back.
+For that the wallet's keys are also saved, once, to a store the platform syncs for its owner:
+on iOS a Keychain item marked synchronizable (`WhenUnlocked`, the app's own access group), which
+iCloud Keychain carries to the owner's other devices. Such an item cannot also require Face ID
+or stay on one device. Rust reaches the store through a callback the adapter passes with each
+wallet command (`anzen_mobile_execute_with_platform`); the store adds, lists and reads, never
+updates or deletes, and a signer is never given it. The recovery phrase a request or an answer
+carries stays in native memory and is not passed to JavaScript.
+
 The BDK SQLite cache contains public descriptors/history, not xprvs (covered by a native
 test); OS app-private file protection covers that metadata. iOS device state is excluded
 from backup and gets complete file protection; Android uses credential-encrypted

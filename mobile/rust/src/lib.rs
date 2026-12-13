@@ -18,6 +18,7 @@ use serde_json::{Value, json};
 use std::{
     ffi::{CStr, CString, c_char},
     path::{Path, PathBuf},
+    rc::Rc,
     sync::Mutex,
 };
 use zeroize::Zeroizing;
@@ -106,6 +107,19 @@ pub fn execute(
     settings: &RuntimeSettings,
     command: &str,
 ) -> Result<Value> {
+    execute_with(root, role, key, settings, command, None)
+}
+
+/// [`execute`], with the platform's store of saved keys in reach of the wallet (on an iPhone,
+/// iCloud Keychain). A signer is never given one: its key stays on its device.
+pub fn execute_with(
+    root: &Path,
+    role: &str,
+    key: [u8; 32],
+    settings: &RuntimeSettings,
+    command: &str,
+    key_backups: Option<Rc<dyn hot::key_backup::KeyBackupStore>>,
+) -> Result<Value> {
     if command.len() > MAX_REQUEST_BYTES {
         bail!("device request exceeds 8 MiB");
     }
@@ -133,7 +147,12 @@ pub fn execute(
                 } else {
                     None
                 };
-                app.execute(request, backend.as_deref())
+                match key_backups {
+                    Some(store) => hot::key_backup::with_key_backups(store, || {
+                        app.execute(request, backend.as_deref())
+                    }),
+                    None => app.execute(request, backend.as_deref()),
+                }
             })
         }
         "signer" => {
@@ -417,6 +436,96 @@ pub unsafe extern "C" fn anzen_mobile_execute(
             *key,
             &serde_json::from_str(settings).context("invalid native connection settings")?,
             command,
+        )
+    });
+    envelope(outcome)
+}
+
+/// The platform's store of saved keys, as one call: a JSON request in, a JSON envelope out
+/// (`{"ok":..}` or `{"error":..}`). The adapter owns the returned string until it is handed
+/// back through [`PlatformFree`].
+pub type PlatformCall = unsafe extern "C" fn(request: *const c_char) -> *mut c_char;
+pub type PlatformFree = unsafe extern "C" fn(response: *mut c_char);
+
+fn platform_key_backups(
+    call: PlatformCall,
+    free: PlatformFree,
+) -> Rc<dyn hot::key_backup::KeyBackupStore> {
+    Rc::new(hot::key_backup::JsonKeyBackups(
+        move |request: Value| -> Result<Value> {
+            // A request can carry a recovery phrase: its bytes are cleared once the call returns.
+            let request = Zeroizing::new(
+                CString::new(request.to_string())
+                    .context("invalid platform request")?
+                    .into_bytes_with_nul(),
+            );
+            // SAFETY: `request` is a live NUL-terminated string for the length of the call.
+            let response = unsafe { call(request.as_ptr().cast()) };
+            if response.is_null() {
+                bail!("the platform did not answer");
+            }
+            // SAFETY: the adapter returns a NUL-terminated string it owns until `free`.
+            let text = Zeroizing::new(unsafe { CStr::from_ptr(response) }.to_bytes().to_vec());
+            // SAFETY: handed back exactly once, and not used afterwards.
+            unsafe { free(response) };
+            let mut envelope: Value =
+                serde_json::from_slice(&text).context("the platform's answer could not be read")?;
+            if let Some(error) = envelope.get("error") {
+                bail!("{}", error.as_str().unwrap_or("the platform refused"));
+            }
+            Ok(envelope
+                .get_mut("ok")
+                .map(Value::take)
+                .unwrap_or(Value::Null))
+        },
+    ))
+}
+
+/// [`anzen_mobile_execute`], with the platform's store of saved keys for the wallet to use.
+///
+/// # Safety
+/// As [`anzen_mobile_execute`]. `call` must return null or a NUL-terminated UTF-8 string that
+/// stays valid until it is passed to `free`, and both must be callable from this thread for the
+/// length of the call.
+#[unsafe(no_mangle)]
+pub unsafe extern "C" fn anzen_mobile_execute_with_platform(
+    root: *const c_char,
+    role: *const c_char,
+    key: *const u8,
+    settings: *const c_char,
+    command: *const c_char,
+    call: Option<PlatformCall>,
+    free: Option<PlatformFree>,
+) -> *mut c_char {
+    let outcome = std::panic::catch_unwind(|| -> Result<Value> {
+        if [root, role, settings, command].iter().any(|p| p.is_null()) || key.is_null() {
+            bail!("null native argument");
+        }
+        // SAFETY: checked for null; remaining validity/lifetime is the documented C ABI contract.
+        let (root, role, settings, command, key) = unsafe {
+            (
+                CStr::from_ptr(root).to_str()?,
+                CStr::from_ptr(role).to_str()?,
+                CStr::from_ptr(settings).to_str()?,
+                CStr::from_ptr(command).to_str()?,
+                Zeroizing::new(
+                    std::slice::from_raw_parts(key, 32)
+                        .try_into()
+                        .expect("fixed key length"),
+                ),
+            )
+        };
+        let key_backups = match (role, call, free) {
+            ("wallet", Some(call), Some(free)) => Some(platform_key_backups(call, free)),
+            _ => None,
+        };
+        execute_with(
+            Path::new(root),
+            role,
+            *key,
+            &serde_json::from_str(settings).context("invalid native connection settings")?,
+            command,
+            key_backups,
         )
     });
     envelope(outcome)
@@ -929,6 +1038,118 @@ mod tests {
                 r#"{"method":"initialize","network":"regtest"}"#
             )
             .is_err()
+        );
+    }
+
+    // A platform store for the C ABI test: what an adapter would keep in the keychain.
+    static SAVED: Mutex<Vec<(String, String)>> = Mutex::new(Vec::new());
+    unsafe extern "C" fn test_platform(request: *const c_char) -> *mut c_char {
+        let request: Value =
+            serde_json::from_str(unsafe { CStr::from_ptr(request) }.to_str().unwrap()).unwrap();
+        let mut saved = SAVED.lock().unwrap();
+        let name = request["name"].as_str().unwrap_or_default().to_owned();
+        let ok = match request["method"].as_str().unwrap() {
+            "add" => {
+                if !saved.iter().any(|(existing, _)| *existing == name) {
+                    saved.push((name, request["record"].as_str().unwrap().to_owned()));
+                }
+                Value::Null
+            }
+            "list" => saved
+                .iter()
+                .map(|(name, _)| json!({ "name": name, "saved_at": 1 }))
+                .collect(),
+            "read" => saved
+                .iter()
+                .find(|(existing, _)| *existing == name)
+                .map_or(Value::Null, |(_, record)| json!(record)),
+            _ => return CString::new(r#"{"error":"unknown"}"#).unwrap().into_raw(),
+        };
+        CString::new(json!({ "ok": ok }).to_string())
+            .unwrap()
+            .into_raw()
+    }
+    unsafe extern "C" fn test_platform_free(response: *mut c_char) {
+        drop(unsafe { CString::from_raw(response) });
+    }
+
+    #[test]
+    fn c_abi_saves_a_wallets_keys_with_the_platform_and_restores_them_on_another_phone() {
+        let call = |root: &Path, role: &str, command: Value, platform: bool| -> Value {
+            let root = CString::new(root.to_str().unwrap()).unwrap();
+            let role = CString::new(role).unwrap();
+            let settings =
+                CString::new(r#"{"network":"regtest","backend":{"type":"electrum"}}"#).unwrap();
+            let command = CString::new(command.to_string()).unwrap();
+            let key = [7_u8; 32];
+            let response = unsafe {
+                anzen_mobile_execute_with_platform(
+                    root.as_ptr(),
+                    role.as_ptr(),
+                    key.as_ptr(),
+                    settings.as_ptr(),
+                    command.as_ptr(),
+                    platform.then_some(test_platform as PlatformCall),
+                    platform.then_some(test_platform_free as PlatformFree),
+                )
+            };
+            let envelope: Value =
+                serde_json::from_str(unsafe { CStr::from_ptr(response) }.to_str().unwrap())
+                    .unwrap();
+            unsafe { anzen_mobile_free(response) };
+            envelope
+        };
+        let old = tempfile::tempdir().unwrap();
+        let old = old.path().canonicalize().unwrap();
+        let created = call(
+            &old,
+            "wallet",
+            json!({"method":"initialize","network":"regtest"}),
+            true,
+        );
+        assert_eq!(SAVED.lock().unwrap().len(), 1);
+        let session = call(&old, "wallet", json!({"method":"session"}), true);
+        assert_eq!(session["ok"]["key_backup"]["state"], "saved");
+        // Without the platform's store the same phone says its keys are on it alone.
+        let session = call(&old, "wallet", json!({"method":"session"}), false);
+        assert_eq!(session["ok"]["key_backup"]["state"], "unavailable");
+        // A signer is never given the store, even when the adapter offers one.
+        call(
+            &old,
+            "signer",
+            json!({"method":"initialize","network":"regtest"}),
+            true,
+        );
+        assert_eq!(SAVED.lock().unwrap().len(), 1);
+
+        let new = tempfile::tempdir().unwrap();
+        let new = new.path().canonicalize().unwrap();
+        let found = call(
+            &new,
+            "wallet",
+            json!({"method":"key_backups","network":"regtest"}),
+            true,
+        );
+        let name = found["ok"]["wallets"][0]["name"].as_str().unwrap();
+        assert_eq!(
+            found["ok"]["wallets"][0]["vault_pubkey"],
+            created["ok"]["vault_pubkey"]
+        );
+        let restored = call(
+            &new,
+            "wallet",
+            json!({"method":"restore_key_backup","network":"regtest","name":name}),
+            true,
+        );
+        assert_eq!(
+            restored["ok"]["vault_pubkey"],
+            created["ok"]["vault_pubkey"]
+        );
+        // What the adapter was asked to keep is the phrase, and it never reaches the caller.
+        let record = SAVED.lock().unwrap()[0].1.clone();
+        assert!(record.contains("mnemonic"));
+        assert!(
+            !found.to_string().contains("mnemonic") && !restored.to_string().contains("mnemonic")
         );
     }
 
