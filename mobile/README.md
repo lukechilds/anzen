@@ -522,8 +522,10 @@ are saved to iCloud Keychain, or, where there is no store, that the recovery phr
 is the way back. It names the lock the owner has actually set up (Face ID, Touch ID, the
 passcode, or none).
 
-The app icon is the mark the screens show behind the balance, drawn by
-`scripts/make-icon.swift` into `assets/`.
+The app icon is the wallet's dawn cropped square: the same sky, low sun and dotted hills as on
+the screen, drawn by the app's own landscape code. `node scripts/make-icon.mjs` writes it into
+`assets/` from the built design page (run `npm run export:web` first). The logo is the word
+"anzen" on its own.
 
 Text follows the person's text-size setting up to 1.3×, the largest the fixed layouts hold.
 The app asks for Face ID when it opens, when the vault opens (unless it was open in the last five

@@ -18,7 +18,7 @@
     "android": {
       "package": "com.anzen.wallet",
       "allowBackup": false,
-      "adaptiveIcon": { "foregroundImage": "./assets/adaptive-icon.png", "backgroundColor": "#060607" }
+      "adaptiveIcon": { "foregroundImage": "./assets/adaptive-icon.png", "backgroundColor": "#120C36" }
     },
     "web": { "bundler": "metro" }
   }
