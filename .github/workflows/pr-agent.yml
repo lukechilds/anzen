@@ -1,0 +1,78 @@
+# Revisão automática de PRs com o PR-Agent (open source), ligado à Marin (DeepSeek).
+# Usa a chave MARIN_REVIEW_KEY, separada da chave da campanha de IA da Cloud.
+#
+# Quando corre:
+# - sozinho, quando um PR é aberto, reaberto, sai de rascunho e a cada push novo
+#   (vários pushes seguidos: só o último é revisto; o comentário é atualizado,
+#   com a secção «Desde a última revisão»);
+# - a pedido do dono, comentando no PR: /review  (ou /describe, /ask "pergunta").
+#   Os comandos por comentário só funcionam depois de este ficheiro estar no ramo principal.
+# Só o dono pode pedir por comentário: nos repositórios públicos, qualquer pessoa
+# pode comentar, e cada revisão custa dinheiro.
+#
+# Segurança: PRs de forks não correm; token do próprio job com permissões mínimas;
+# imagem do PR-Agent fixada pela impressão digital (v0.51.0).
+name: Revisão PR-Agent
+
+on:
+  pull_request:
+    types: [opened, reopened, ready_for_review, synchronize]
+  issue_comment:
+    types: [created]
+
+jobs:
+  review:
+    if: >-
+      (github.event_name == 'pull_request' &&
+        github.event.pull_request.draft == false &&
+        github.event.pull_request.head.repo.full_name == github.repository &&
+        github.event.pull_request.user.login != 'dependabot[bot]') ||
+      (github.event_name == 'issue_comment' &&
+        github.event.issue.pull_request &&
+        github.event.issue.state == 'open' &&
+        github.event.comment.author_association == 'OWNER' &&
+        (startsWith(github.event.comment.body, '/review') ||
+          startsWith(github.event.comment.body, '/describe') ||
+          startsWith(github.event.comment.body, '/ask')))
+    concurrency:
+      group: pr-agent-${{ github.event.pull_request.number || github.event.issue.number }}
+      cancel-in-progress: true
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    permissions:
+      contents: read
+      issues: write
+      pull-requests: write
+    steps:
+      - name: PR-Agent
+        uses: docker://pragent/pr-agent@sha256:94c7134dc1d6addde4e3d62738d6076996e3cf0ef561fc5e15eb72d46667e2dd # 0.51.0-github_action
+        env:
+          GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          OPENAI_KEY: ${{ secrets.MARIN_REVIEW_KEY }}
+          OPENAI.API_BASE: https://fabric.marin.io/v1
+          CONFIG.MODEL: openai/deepseek-v4.1-flash-1214
+          CONFIG.FALLBACK_MODELS: '[]'
+          CONFIG.CUSTOM_MODEL_MAX_TOKENS: '64000'
+          CONFIG.RESPONSE_LANGUAGE: pt-PT
+          CONFIG.AI_TIMEOUT: '420'
+          # Sem «raciocínio» prévio: com ele, o modelo demora mais do que o limite num pedido grande.
+          LITELLM.EXTRA_BODY: '{"chat_template_kwargs": {"enable_thinking": false}}'
+          GITHUB_ACTION_CONFIG.AUTO_REVIEW: 'true'
+          GITHUB_ACTION_CONFIG.AUTO_DESCRIBE: 'false'
+          GITHUB_ACTION_CONFIG.AUTO_IMPROVE: 'false'
+          GITHUB_ACTION_CONFIG.PR_ACTIONS: "['opened', 'reopened', 'ready_for_review']"
+          GITHUB_ACTION_CONFIG.HANDLE_PUSH_TRIGGER: 'true'
+          GITHUB_ACTION_CONFIG.PUSH_COMMANDS: "['/review']"
+          GITHUB_ACTION_CONFIG.PUSH_TRIGGER_IGNORE_MERGE_COMMITS: 'true'
+          # Rever também os pushes feitos por agentes (Devin e outras apps do GitHub).
+          GITHUB_ACTION_CONFIG.PUSH_TRIGGER_IGNORE_BOT_COMMITS: 'false'
+          PR_REVIEWER.REQUIRE_ESTIMATE_EFFORT_TO_REVIEW: 'false'
+          PR_REVIEWER.ENABLE_REVIEW_LABELS_EFFORT: 'false'
+          PR_REVIEWER.PUBLISH_ERROR_DETAILS: 'false'
+          PR_REVIEWER.EXTRA_INSTRUCTIONS: >-
+            Escreve em português de Portugal (nunca do Brasil). Aponta só problemas reais e
+            concretos: bugs e erros de lógica (incluindo erros engolidos, falhas tratadas como
+            sucesso, «desconhecido» tratado como «não»), segurança (autorização, segredos ou
+            dados pessoais como telefones, emails, NIF, IMEI ou números de série em logs ou
+            respostas, injeção), perda de dados em migrações e testes em falta para o
+            comportamento novo. Não comentes estilo, formatação nem nomes.
